@@ -1,0 +1,15 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/CiscoTopology.Api/CiscoTopology.Api.csproj" />
+    <Project Path="src/CiscoTopology.Application/CiscoTopology.Application.csproj" />
+    <Project Path="src/CiscoTopology.Domain/CiscoTopology.Domain.csproj" />
+    <Project Path="src/CiscoTopology.Infrastructure/CiscoTopology.Infrastructure.csproj" />
+    <Project Path="src/CiscoTopology.WinForms/CiscoTopology.WinForms.csproj" />
+  </Folder>
+  <Folder Name="/src/cisco-topology-web/">
+    <Project Path="src/cisco-topology-web/CiscoTopology.Web.csproj" />
+  </Folder>
+  <Folder Name="/setup/">
+    <Project Path="setup/CiscoNetworkScanner.Setup.csproj" />
+  </Folder>
+</Solution>

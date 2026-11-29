@@ -1,0 +1,6 @@
+@CiscoTopology.Api_HostAddress = http://localhost:5189
+
+GET {{CiscoTopology.Api_HostAddress}}/weatherforecast/
+Accept: application/json
+
+###

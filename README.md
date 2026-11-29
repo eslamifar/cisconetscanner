@@ -1,0 +1,66 @@
+# Cisco Network Scanner
+
+Cisco Network Scanner is a Windows desktop application for discovering Cisco switches, validating SSH access,
+building a persistent MAC address inventory, and locating a client device on the most likely physical switch port.
+
+## Features
+
+- Discovers neighboring Cisco devices through CDP and validates SSH/Enable access.
+- Supports different credentials per device and stores successful credentials securely with Windows DPAPI.
+- Builds a persistent inventory of MAC addresses from all accessible switches and ports.
+- Accepts a computer name, IPv4 address, or MAC address as the search target.
+- Resolves computer names through DNS and converts IP addresses to MAC addresses before searching switches.
+- Verifies cached results against live Cisco data and falls back to a complete search when required.
+- Uses MAC tables, ARP, Device Tracking, DHCP Snooping, authentication sessions, CDP, and LLDP evidence.
+- Distinguishes likely endpoint ports from inter-switch paths and reports confidence and evidence.
+- Scans an IPv4 CIDR range and exports or updates results in a persistent Excel workbook.
+- Keeps diagnostic logs that can be copied without exposing saved credentials.
+- Includes Persian and English interfaces with automatic RTL/LTR layout.
+- Loads languages from JSON files, allowing additional languages without recompiling the application.
+- Checks the latest public GitHub Release at startup and notifies the user when a newer version is available.
+
+## Requirements
+
+- Windows 10 or Windows 11 x64.
+- Network access to the target Cisco devices over SSH.
+- Cisco CLI privileges required for discovery and inspection commands.
+
+The installer is self-contained and does not require a separate .NET installation.
+
+## Installation
+
+Download Setup from the [GitHub Releases page](https://github.com/eslamifar/cisconetscanner/releases/latest),
+run it as administrator, and launch **Cisco Network Scanner** from the Start menu or desktop shortcut.
+
+## Build
+
+```powershell
+dotnet build src/CiscoTopology.WinForms/CiscoTopology.WinForms.csproj -c Release
+dotnet build setup/CiscoNetworkScanner.Setup.csproj -c Release
+```
+
+Building Setup requires [Inno Setup 6](https://jrsoftware.org/isdl.php). The result is written to
+`artifacts/CiscoNetworkScanner-<version>-win-x64-setup.exe`.
+
+## Languages
+
+Translation files are stored in `src/CiscoTopology.WinForms/Languages`. To add a language, copy an existing JSON
+file, set a unique `code`, specify `displayName` and `rightToLeft`, and translate the entries in `strings`.
+Translation files are automatically included in published builds and Setup.
+
+## Versioning and releases
+
+The version is defined in `Directory.Build.props` and follows Semantic Versioning: `MAJOR` for incompatible changes,
+`MINOR` for backward-compatible features, and `PATCH` for compatible fixes. See [VERSIONING.md](VERSIONING.md).
+Pushing a matching tag such as `v1.0.0` builds and publishes the installer as a GitHub Release.
+
+## Data storage
+
+Settings, encrypted credentials, MAC inventory, diagnostics, and reports are stored under
+`%LOCALAPPDATA%\CiscoTopology`. The Excel report is stored at
+`%LOCALAPPDATA%\CiscoTopology\Reports\cisco-network.xlsx`.
+
+## Project
+
+Source code, releases, and issue tracking:
+[github.com/eslamifar/cisconetscanner](https://github.com/eslamifar/cisconetscanner)

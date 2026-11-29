@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <IsPackable>false</IsPackable>
+    <InnoCompiler Condition="'$(InnoCompiler)' == ''">C:\Program Files (x86)\Inno Setup 6\ISCC.exe</InnoCompiler>
+    <PublishDirectory>$(MSBuildThisFileDirectory)..\artifacts\publish\</PublishDirectory>
+  </PropertyGroup>
+  <Target Name="BuildInstaller" AfterTargets="Build">
+    <Error Condition="!Exists('$(InnoCompiler)')" Text="Inno Setup 6 is required. Download it from https://jrsoftware.org/isdl.php" />
+    <Exec Command="dotnet publish &quot;$(MSBuildThisFileDirectory)..\src\CiscoTopology.WinForms\CiscoTopology.WinForms.csproj&quot; -c $(Configuration) -r win-x64 --self-contained true -o &quot;$(PublishDirectory)&quot;" />
+    <Exec Command="&quot;$(InnoCompiler)&quot; /DMyAppVersion=$(Version) &quot;$(MSBuildThisFileDirectory)CiscoNetworkScanner.iss&quot;" />
+  </Target>
+</Project>
