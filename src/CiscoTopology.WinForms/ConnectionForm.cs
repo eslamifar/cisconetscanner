@@ -147,13 +147,21 @@ public sealed class ConnectionForm : Form
         var version = Assembly.GetEntryAssembly()?.GetName().Version?.ToString(3) ?? "1.0.0";
         var layout = new TableLayoutPanel
         {
-            Dock = DockStyle.Fill, Padding = new Padding(48), ColumnCount = 1, RowCount = 5
+            Dock = DockStyle.Fill, Padding = new Padding(48), ColumnCount = 1, RowCount = 6
         };
         layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        var logoPath = Path.Combine(AppContext.BaseDirectory, "Branding", "about-logo.png");
+        if (File.Exists(logoPath))
+            layout.Controls.Add(new PictureBox
+            {
+                Image = new Bitmap(logoPath), SizeMode = PictureBoxSizeMode.Zoom,
+                Size = new Size(160, 160), Anchor = AnchorStyles.None, Margin = new Padding(3, 3, 3, 18)
+            });
         layout.Controls.Add(new Label
         {
             Text = "Cisco Network Scanner", AutoSize = true,

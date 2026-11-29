@@ -1,5 +1,9 @@
 # Cisco Network Scanner
 
+<p align="center">
+  <img src="assets/branding/README-logo.png" alt="Cisco Network Scanner logo" width="180" height="180">
+</p>
+
 Cisco Network Scanner is a Windows desktop application for discovering Cisco switches, validating SSH access,
 building a persistent MAC address inventory, and locating a client device on the most likely physical switch port.
 
