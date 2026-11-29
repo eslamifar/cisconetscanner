@@ -57,6 +57,7 @@ Translation files are automatically included in published builds and Setup.
 The version is defined in `Directory.Build.props` and follows Semantic Versioning: `MAJOR` for incompatible changes,
 `MINOR` for backward-compatible features, and `PATCH` for compatible fixes. See [VERSIONING.md](VERSIONING.md).
 Pushing a matching tag such as `v1.0.0` builds and publishes the installer as a GitHub Release.
+Publication is performed only on explicit request, and release automation retains only the latest public release.
 
 ## Data storage
 
