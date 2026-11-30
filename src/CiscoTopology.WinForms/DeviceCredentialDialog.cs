@@ -16,7 +16,7 @@ public sealed class DeviceCredentialDialog : Form
 
     public DeviceCredentialDialog(string ipAddress, SshCredential defaultCredential)
     {
-        Text = $"اطلاعات ورود دستگاه {ipAddress}";
+        Text = LocalizationManager.B($"اطلاعات ورود دستگاه {ipAddress}", $"Credentials for device {ipAddress}");
         Font = new Font("Segoe UI", 10F);
         StartPosition = FormStartPosition.CenterParent;
         FormBorderStyle = FormBorderStyle.FixedDialog;
@@ -30,7 +30,12 @@ public sealed class DeviceCredentialDialog : Form
         var layout = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(24), ColumnCount = 2, RowCount = 5 };
         layout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 125));
         layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        layout.Controls.Add(new Label { Text = $"ورود با اطلاعات اولیه به {ipAddress} ناموفق بود.", AutoSize = true, ForeColor = Color.Firebrick }, 0, 0);
+        layout.Controls.Add(new Label
+        {
+            Text = LocalizationManager.B($"ورود با اطلاعات اولیه به {ipAddress} ناموفق بود.",
+                $"Login to {ipAddress} with the initial credentials failed."),
+            AutoSize = true, ForeColor = Color.Firebrick
+        }, 0, 0);
         layout.SetColumnSpan(layout.GetControlFromPosition(0, 0)!, 2);
         AddField(layout, 1, "نام کاربری", _usernameTextBox);
         AddField(layout, 2, "رمز عبور", _passwordTextBox);

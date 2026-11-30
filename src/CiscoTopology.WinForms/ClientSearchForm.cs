@@ -169,15 +169,17 @@ public sealed class ClientSearchForm : Form
             {
                 var rowIndex = _resultsGrid.Rows.Add(result.DeviceName, result.DeviceIpAddress, result.InterfaceName,
                     TranslateMode(result.InterfaceMode), result.Vlan, result.MacAddress, result.IpAddress ?? string.Empty,
-                    result.IsLikelyAttachment ? "محل احتمالی اتصال" :
-                    result.Evidence.Contains("زیرساختی", StringComparison.OrdinalIgnoreCase) ? "مسیر بین تجهیزات" : "کاندید تأییدنشده",
-                    result.ConfidenceLevel, result.Evidence);
+                    result.IsLikelyAttachment ? LocalizationManager.B("محل احتمالی اتصال", "Likely attachment point") :
+                    result.Evidence.Contains("زیرساختی", StringComparison.OrdinalIgnoreCase)
+                        ? LocalizationManager.B("مسیر بین تجهیزات", "Inter-switch path")
+                        : LocalizationManager.B("کاندید تأییدنشده", "Unverified candidate"),
+                    TranslateConfidence(result.ConfidenceLevel), result.Evidence);
                 if (result.IsLikelyAttachment)
                 {
                     _resultsGrid.Rows[rowIndex].DefaultCellStyle.BackColor = Color.LightGreen;
                     if (firstLikelyRow < 0) firstLikelyRow = rowIndex;
                 }
-                _resolvedMacLabel.Text = $"MAC مبنا: {result.MacAddress}";
+                _resolvedMacLabel.Text = LocalizationManager.B($"MAC مبنا: {result.MacAddress}", $"Reference MAC: {result.MacAddress}");
             }
             _resultsGrid.ClearSelection();
             if (firstLikelyRow >= 0)
@@ -186,12 +188,14 @@ public sealed class ClientSearchForm : Form
                 _resultsGrid.CurrentCell = _resultsGrid.Rows[firstLikelyRow].Cells[0];
             }
             _statusLabel.Text = results.Count == 0
-                ? "مکان MAC روی هیچ‌کدام از تجهیزات پیدا نشد؛ جزئیات مراحل را بررسی کنید."
-                : $"{results.Count} نتیجه پیدا شد؛ بیشترین سطح اطمینان: {results.First().ConfidenceLevel}.";
+                ? LocalizationManager.B("مکان MAC روی هیچ‌کدام از تجهیزات پیدا نشد؛ جزئیات مراحل را بررسی کنید.",
+                    "The MAC was not found on any device; review the search details.")
+                : LocalizationManager.B($"{results.Count} نتیجه پیدا شد؛ بیشترین سطح اطمینان: {results.First().ConfidenceLevel}.",
+                    $"{results.Count} results found; highest confidence: {TranslateConfidence(results.First().ConfidenceLevel)}.");
             if (results.Count == 0 && _resolvedMacLabel.Text.Contains("در حال محاسبه", StringComparison.Ordinal))
-                _resolvedMacLabel.Text = "MAC مبنا: پیدا نشد";
+                _resolvedMacLabel.Text = LocalizationManager.B("MAC مبنا: پیدا نشد", "Reference MAC: not found");
         }
-        catch (OperationCanceledException) { _statusLabel.Text = "جست‌وجو لغو شد."; }
+        catch (OperationCanceledException) { _statusLabel.Text = LocalizationManager.B("جست‌وجو لغو شد.", "Search was cancelled."); }
         catch (Exception ex)
         {
                 _statusLabel.Text = LocalizationManager.B("جست‌وجو ناموفق بود.", "Search failed.");
@@ -221,10 +225,11 @@ public sealed class ClientSearchForm : Form
                 CreateProgress(), _operationCancellation!.Token);
             _connection = _connection with { Devices = result.Devices, Links = result.Links };
             RefreshDevicesGrid();
-            _statusLabel.Text = $"بررسی مجدد تمام شد؛ {result.AccessibleIpAddresses.Count} دستگاه قابل دسترسی است.";
+            _statusLabel.Text = LocalizationManager.B($"بررسی مجدد تمام شد؛ {result.AccessibleIpAddresses.Count} دستگاه قابل دسترسی است.",
+                $"Rediscovery completed; {result.AccessibleIpAddresses.Count} devices are accessible.");
         }
-        catch (OperationCanceledException) { _statusLabel.Text = "بررسی مجدد لغو شد."; }
-        catch (Exception ex) { MessageBox.Show(ex.Message, "خطا در کشف", MessageBoxButtons.OK, MessageBoxIcon.Error); }
+        catch (OperationCanceledException) { _statusLabel.Text = LocalizationManager.B("بررسی مجدد لغو شد.", "Rediscovery was cancelled."); }
+        catch (Exception ex) { MessageBox.Show(ex.Message, LocalizationManager.B("خطا در کشف", "Discovery error"), MessageBoxButtons.OK, MessageBoxIcon.Error); }
         finally { EndOperation(); }
     }
 
@@ -305,7 +310,7 @@ public sealed class ClientSearchForm : Form
                      .OrderByDescending(x => x.IsAccessible)
                      .ThenBy(x => IpSortKey(x.IpAddress), StringComparer.Ordinal))
         {
-            var row = _devicesGrid.Rows.Add(device.Name, device.IpAddress, device.Status, device.ErrorMessage ?? string.Empty);
+            var row = _devicesGrid.Rows.Add(device.Name, device.IpAddress, TranslateDeviceStatus(device.Status), device.ErrorMessage ?? string.Empty);
             if (!device.IsAccessible) _devicesGrid.Rows[row].DefaultCellStyle.ForeColor = Color.Firebrick;
         }
     }
@@ -325,6 +330,21 @@ public sealed class ClientSearchForm : Form
     private void EndOperation() => SetBusy(false);
     private static string TranslateMode(string mode) => mode.Contains("access", StringComparison.OrdinalIgnoreCase) ? "Access" :
         mode.Contains("trunk", StringComparison.OrdinalIgnoreCase) ? "Trunk" : mode;
+
+    private static string TranslateConfidence(string value) => value switch
+    {
+        "بالا" or "High" => LocalizationManager.B("بالا", "High"),
+        "متوسط" or "Medium" => LocalizationManager.B("متوسط", "Medium"),
+        "پایین" or "Low" => LocalizationManager.B("پایین", "Low"),
+        _ => value
+    };
+
+    private static string TranslateDeviceStatus(string value) => value switch
+    {
+        "قابل دسترسی" or "Accessible" => LocalizationManager.B("قابل دسترسی", "Accessible"),
+        "خطای اتصال" or "Connection error" => LocalizationManager.B("خطای اتصال", "Connection error"),
+        _ => value
+    };
 
     private void SetBusy(bool busy)
     {

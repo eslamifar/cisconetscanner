@@ -6,11 +6,11 @@
     "کشف همه تجهیزات Cisco با CDP (اجباری)": "Discover all Cisco devices using CDP (required)", "پیمایش تجهیزات با همین نام کاربری و رمز عبور": "Traverse devices using this username and password",
     "کشف و بررسی ورود": "Discover and verify login", "ادامه به جست‌وجوی نام / IP / MAC": "Continue to name / IP / MAC search", "بررسی مجدد تجهیزات": "Rediscover devices",
     "اسکن و به‌روزرسانی Excel": "Scan and update Excel", "لغو": "Cancel", "باز کردن فایل": "Open file", "ذخیره نسخه": "Save a copy", "دامنه:": "Domain:",
-    "نام دستگاه": "Device name", "IP دستگاه": "Device IP", "وضعیت ورود": "Login status", "توضیحات": "Details", "پورت": "Port", "نوع پورت": "Port type", "IP سیسکو": "Cisco IP", "سیسکو": "Cisco", "اطمینان": "Confidence", "وضعیت": "Status",
+    "نام دستگاه": "Device name", "IP دستگاه": "Device IP", "وضعیت ورود": "Login status", "توضیحات": "Details", "پورت": "Port", "نوع پورت": "Port type", "IP سیسکو": "Cisco IP", "IP کلاینت": "Client IP", "سیسکو": "Cisco", "اطمینان": "Confidence", "سطح اطمینان": "Confidence level", "وضعیت": "Status", "تشخیص": "Detection", "شواهد": "Evidence",
     "جست‌وجو": "Search", "بازگشت": "Back", "کپی گزارش تشخیصی": "Copy diagnostic report", "جزئیات مراحل جست‌وجو": "Search details", "بررسی اطلاعات": "Verify credentials",
-    "بررسی بروزرسانی": "Check for updates", "زبان": "Language", "برای مثال 192.168.1.10": "For example 192.168.1.10",
+    "بررسی بروزرسانی": "Check for updates", "دانلود بروزرسانی": "Download update", "دانلود کامل شد؛ Setup در حال اجرا است...": "Download complete; Setup is starting...", "زبان": "Language", "برای مثال 192.168.1.10": "For example 192.168.1.10",
     "نام، IP یا MAC؛ مثال: PC-01 یا 192.168.1.25 یا 0011.2233.4455": "Name, IP or MAC; example: PC-01 or 192.168.1.25 or 0011.2233.4455",
     "CIDR شبکه را وارد کنید.": "Enter the network CIDR.", "آماده‌ی جست‌وجو": "Ready to search", "MAC مبنا: —": "Reference MAC: —", "ابزار کشف تجهیزات Cisco، جمع‌آوری جدول MAC، مکان‌یابی کلاینت روی پورت و تهیه گزارش اسکن شبکه.": "Discovers Cisco devices, collects MAC tables, locates clients on switch ports, and creates network scan reports.",
-    "نام / IP / MAC:": "Name / IP / MAC:", "اطلاعات اتصال را وارد کنید.": "Enter connection information."
+    "نام / IP / MAC:": "Name / IP / MAC:", "اطلاعات اتصال را وارد کنید.": "Enter connection information.", "Cisco Topology - کشف و بررسی تجهیزات": "Cisco Topology - Device discovery and verification", "Cisco Topology - مکان‌یابی کلاینت": "Cisco Topology - Client locator", "domain.local (اختیاری)": "domain.local (optional)", "قابل دسترسی": "Accessible", "خطای اتصال": "Connection error", "محل احتمالی اتصال": "Likely attachment point", "مسیر بین تجهیزات": "Inter-switch path", "کاندید تأییدنشده": "Unverified candidate", "بالا": "High", "متوسط": "Medium", "پایین": "Low", "فعال": "Active", "غیرفعال": "Inactive"
   }
 }

@@ -150,19 +150,49 @@ public sealed class NetworkScanService(
         var headers = new[] { "نام دستگاه", "آی پی فعلی", "مک", "VLAN", "نوع پورت", "پورت", "IP سیسکو", "سیسکو", "سطح اطمینان", "شواهد", "وضعیت", "آخرین اسکن" };
         for (var column = 1; column <= headers.Length; column++) sheet.Cell(1, column).Value = headers[column - 1];
 
-        var existingRows = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        // An offline device remains in the workbook. It is removed only when a reliable current
+        // observation proves that another MAC now occupies the same physical switch port.
+        var currentPortOwners = scannedEntries
+            .Where(x => !string.IsNullOrWhiteSpace(x.MacAddress) &&
+                        !string.IsNullOrWhiteSpace(x.SwitchIpAddress) &&
+                        !string.IsNullOrWhiteSpace(x.InterfaceName) &&
+                        x.ConfidenceLevel is not ("پایین" or "نامشخص"))
+            .GroupBy(x => PhysicalPortKey(x.SwitchIpAddress!, x.InterfaceName!), StringComparer.OrdinalIgnoreCase)
+            .Where(x => x.Select(y => MacKey(y.MacAddress!)).Distinct(StringComparer.OrdinalIgnoreCase).Count() == 1)
+            .ToDictionary(x => x.Key, x => MacKey(x.First().MacAddress!), StringComparer.OrdinalIgnoreCase);
+
+        var rowsToDelete = new List<int>();
+        for (var row = 2; row <= Math.Max(1, sheet.LastRowUsed()?.RowNumber() ?? 1); row++)
+        {
+            var oldMac = MacKey(sheet.Cell(row, 3).GetString());
+            var switchIp = sheet.Cell(row, 7).GetString().Trim();
+            var interfaceName = sheet.Cell(row, 6).GetString().Trim();
+            if (oldMac.Length == 12 && !string.IsNullOrWhiteSpace(switchIp) && !string.IsNullOrWhiteSpace(interfaceName) &&
+                currentPortOwners.TryGetValue(PhysicalPortKey(switchIp, interfaceName), out var currentMac) &&
+                !oldMac.Equals(currentMac, StringComparison.OrdinalIgnoreCase))
+                rowsToDelete.Add(row);
+        }
+        foreach (var row in rowsToDelete.OrderByDescending(x => x)) sheet.Row(row).Delete();
+
+        var existingByIp = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        var existingByMac = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         for (var row = 2; row <= Math.Max(1, sheet.LastRowUsed()?.RowNumber() ?? 1); row++)
         {
             var ip = sheet.Cell(row, 2).GetString().Trim();
-            if (!string.IsNullOrWhiteSpace(ip)) existingRows[ip] = row;
+            var mac = MacKey(sheet.Cell(row, 3).GetString());
+            if (!string.IsNullOrWhiteSpace(ip)) existingByIp[ip] = row;
+            if (mac.Length == 12) existingByMac[mac] = row;
         }
-        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var seenRows = new HashSet<int>();
         foreach (var entry in scannedEntries)
         {
-            var row = existingRows.TryGetValue(entry.IpAddress, out var existingRow)
-                ? existingRow
-                : (sheet.LastRowUsed()?.RowNumber() ?? 1) + 1;
-            seen.Add(entry.IpAddress);
+            var macKey = MacKey(entry.MacAddress ?? string.Empty);
+            var row = existingByIp.TryGetValue(entry.IpAddress, out var ipRow)
+                ? ipRow
+                : macKey.Length == 12 && existingByMac.TryGetValue(macKey, out var macRow)
+                    ? macRow
+                    : (sheet.LastRowUsed()?.RowNumber() ?? 1) + 1;
+            seenRows.Add(row);
             var oldName = sheet.Cell(row, 1).GetString().Trim();
             sheet.Cell(row, 1).Value = entry.DeviceName == entry.IpAddress && !string.IsNullOrWhiteSpace(oldName) ? oldName : entry.DeviceName;
             sheet.Cell(row, 2).Value = entry.IpAddress;
@@ -177,9 +207,14 @@ public sealed class NetworkScanService(
             sheet.Cell(row, 11).Value = entry.Status;
             sheet.Cell(row, 12).Value = entry.ScannedAt.LocalDateTime;
             sheet.Cell(row, 12).Style.DateFormat.Format = "yyyy-mm-dd hh:mm:ss";
+            existingByIp[entry.IpAddress] = row;
+            if (macKey.Length == 12) existingByMac[macKey] = row;
         }
-        foreach (var pair in existingRows)
-            if (network.Contains(pair.Key) && !seen.Contains(pair.Key)) sheet.Cell(pair.Value, 11).Value = "پاسخ نداد";
+        for (var row = 2; row <= Math.Max(1, sheet.LastRowUsed()?.RowNumber() ?? 1); row++)
+        {
+            var ip = sheet.Cell(row, 2).GetString().Trim();
+            if (network.Contains(ip) && !seenRows.Contains(row)) sheet.Cell(row, 11).Value = "پاسخ نداد";
+        }
 
         var used = sheet.RangeUsed();
         if (used is not null)
@@ -219,6 +254,12 @@ public sealed class NetworkScanService(
         .Replace("FastEthernet", "Fa", StringComparison.OrdinalIgnoreCase)
         .Replace("Port-channel", "Po", StringComparison.OrdinalIgnoreCase)
         .ToLowerInvariant();
+
+    private static string PhysicalPortKey(string switchIp, string interfaceName) =>
+        $"{switchIp.Trim().ToLowerInvariant()}|{InterfaceKey(interfaceName)}";
+
+    private static string MacKey(string value) =>
+        new(value.Where(Uri.IsHexDigit).Select(char.ToUpperInvariant).ToArray());
 
     private static string TryRun(CiscoCommandSession session, string command)
     {

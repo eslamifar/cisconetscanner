@@ -1,12 +1,12 @@
 # Versioning and releases
 
 The application follows Semantic Versioning (`MAJOR.MINOR.PATCH`). The current version is defined once in
-`Directory.Build.props` and is used by the executable, MSI package, and release workflow.
+`Directory.Build.props` and is used by the executable, Inno Setup package, and release workflow.
 
 - Increment `MAJOR` for incompatible behavior or data-format changes.
 - Increment `MINOR` for backward-compatible features.
 - Increment `PATCH` for backward-compatible fixes.
-- Use a suffix such as `1.2.0-beta.1` only for prereleases. Stable MSI versions must remain numeric.
+- Use a suffix such as `1.2.0-beta.1` only for prereleases. Stable Setup versions must remain numeric.
 
 Release procedure:
 

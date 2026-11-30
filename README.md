@@ -21,7 +21,8 @@ building a persistent MAC address inventory, and locating a client device on the
 - Keeps diagnostic logs that can be copied without exposing saved credentials.
 - Includes Persian and English interfaces with automatic RTL/LTR layout.
 - Loads languages from JSON files, allowing additional languages without recompiling the application.
-- Checks the latest public GitHub Release at startup and notifies the user when a newer version is available.
+- Checks the latest public GitHub Release at startup, downloads the Setup in-app with progress and cancellation,
+  verifies the published SHA-256 digest when available, and starts the installer after a successful download.
 
 ## Requirements
 
@@ -58,6 +59,7 @@ The version is defined in `Directory.Build.props` and follows Semantic Versionin
 `MINOR` for backward-compatible features, and `PATCH` for compatible fixes. See [VERSIONING.md](VERSIONING.md).
 Pushing a matching tag such as `v1.0.0` builds and publishes the installer as a GitHub Release.
 Publication is performed only on explicit request, and release automation retains only the latest public release.
+See [CHANGELOG.md](CHANGELOG.md) for the important changes in each published version.
 
 ## Data storage
 

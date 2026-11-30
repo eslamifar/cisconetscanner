@@ -116,7 +116,8 @@ public sealed class NetworkScanControl : UserControl
                 progress, _cancellation.Token);
             foreach (var item in result.Entries)
                 _grid.Rows.Add(item.DeviceName, item.IpAddress, item.MacAddress, item.Vlan, item.InterfaceMode,
-                    item.InterfaceName, item.SwitchIpAddress, item.SwitchName, item.ConfidenceLevel, item.Status);
+                    item.InterfaceName, item.SwitchIpAddress, item.SwitchName,
+                    TranslateValue(item.ConfidenceLevel), TranslateValue(item.Status));
             _workbookPath = result.WorkbookPath;
             _openButton.Enabled = true;
             _saveButton.Enabled = true;
@@ -170,6 +171,16 @@ public sealed class NetworkScanControl : UserControl
 
     private void SaveSettings(string cidr, string? domainName) =>
         File.WriteAllText(_settingsPath, JsonSerializer.Serialize(new ScanSettings(cidr, domainName)));
+
+    private static string TranslateValue(string value) => value switch
+    {
+        "بالا" or "High" => LocalizationManager.B("بالا", "High"),
+        "متوسط" or "Medium" => LocalizationManager.B("متوسط", "Medium"),
+        "پایین" or "Low" => LocalizationManager.B("پایین", "Low"),
+        "فعال" or "Active" => LocalizationManager.B("فعال", "Active"),
+        "غیرفعال" or "Inactive" => LocalizationManager.B("غیرفعال", "Inactive"),
+        _ => value
+    };
 
     protected override void Dispose(bool disposing)
     {

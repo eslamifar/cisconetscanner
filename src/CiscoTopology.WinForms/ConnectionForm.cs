@@ -207,6 +207,7 @@ public sealed class ConnectionForm : Form
         _languageLabel.Text = LocalizationManager.T("زبان");
         _updateButton.Text = LocalizationManager.T("بررسی بروزرسانی");
         _toolbar.RightToLeft = LocalizationManager.Current.IsRightToLeft ? RightToLeft.Yes : RightToLeft.No;
+        RefreshDeviceRowsLanguage();
     }
 
     private async Task CheckForUpdatesAsync(bool showCurrentMessage)
@@ -223,11 +224,16 @@ public sealed class ConnectionForm : Form
                 return;
             }
             var message = LocalizationManager.Current.Code == "fa"
-                ? $"نسخه {update.LatestVersion} منتشر شده است. صفحه دریافت باز شود؟"
-                : $"Version {update.LatestVersion} is available. Open the download page?";
+                ? $"نسخه {update.LatestVersion} منتشر شده است. اکنون دانلود و نصب شود؟"
+                : $"Version {update.LatestVersion} is available. Download and install it now?";
             if (MessageBox.Show(message, LocalizationManager.T("بررسی بروزرسانی"), MessageBoxButtons.YesNo,
-                    MessageBoxIcon.Information) == DialogResult.Yes)
-                GitHubUpdateChecker.OpenRelease(update);
+                    MessageBoxIcon.Information) != DialogResult.Yes)
+                return;
+
+            using var downloadDialog = new UpdateDownloadDialog(update);
+            downloadDialog.ShowDialog(this);
+            if (downloadDialog.InstallerStarted)
+                Close();
         }
         catch when (!showCurrentMessage) { }
         catch (Exception ex)
@@ -290,7 +296,8 @@ public sealed class ConnectionForm : Form
                          .OrderByDescending(x => x.IsAccessible)
                          .ThenBy(x => IpSortKey(x.IpAddress), StringComparer.Ordinal))
             {
-                var row = _devicesGrid.Rows.Add(device.Name, device.IpAddress, device.Status, device.ErrorMessage ?? string.Empty);
+                var row = _devicesGrid.Rows.Add(device.Name, device.IpAddress, TranslateDeviceStatus(device.Status),
+                    LocalizationManager.T(device.ErrorMessage ?? string.Empty));
                 if (!device.IsAccessible) _devicesGrid.Rows[row].DefaultCellStyle.ForeColor = Color.Firebrick;
             }
 
@@ -357,8 +364,7 @@ public sealed class ConnectionForm : Form
         _networkScanTab.Controls.Clear();
         _networkScanView = new NetworkScanControl(_networkScanService, _validatedConnection);
         _networkScanTab.Controls.Add(_networkScanView);
-        LocalizationManager.Apply(_searchView);
-        LocalizationManager.Apply(_networkScanView);
+        LocalizationManager.Apply(this);
         _ = _networkScanView.StartSavedScanAsync();
         _mainTabs.SelectedTab = _devicesTab;
     }
@@ -475,6 +481,23 @@ public sealed class ConnectionForm : Form
         _discoverNeighborsCheckBox.Enabled = !busy;
         _skipAlternativeCredentialsCheckBox.Enabled = !busy;
         UseWaitCursor = busy;
+    }
+
+    private void RefreshDeviceRowsLanguage()
+    {
+        foreach (DataGridViewRow row in _devicesGrid.Rows)
+        {
+            if (row.Cells["Status"].Value is string status)
+                row.Cells["Status"].Value = TranslateDeviceStatus(status);
+        }
+    }
+
+    private static string TranslateDeviceStatus(string value)
+    {
+        var accessible = value is "قابل دسترسی" or "Accessible";
+        var failed = value is "خطای اتصال" or "Connection error";
+        return accessible ? LocalizationManager.B("قابل دسترسی", "Accessible")
+            : failed ? LocalizationManager.B("خطای اتصال", "Connection error") : value;
     }
 
     protected override void OnFormClosing(FormClosingEventArgs e)
