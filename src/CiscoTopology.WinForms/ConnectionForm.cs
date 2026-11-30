@@ -21,7 +21,10 @@ public sealed class ConnectionForm : Form
     private readonly ToolStrip _toolbar = new() { GripStyle = ToolStripGripStyle.Hidden, Dock = DockStyle.Top };
     private readonly ToolStripLabel _languageLabel = new("زبان");
     private readonly ToolStripComboBox _languageCombo = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 115 };
-    private readonly ToolStripButton _updateButton = new("بررسی بروزرسانی");
+    private readonly Button _aboutUpdateButton = new()
+    {
+        Text = "بررسی بروزرسانی", AutoSize = true, MinimumSize = new Size(180, 36), Anchor = AnchorStyles.None
+    };
     private readonly IClientLocator _clientLocator;
     private readonly INetworkScanService _networkScanService;
     private readonly IDeviceCredentialStore _credentialStore;
@@ -81,7 +84,7 @@ public sealed class ConnectionForm : Form
 
     private void InitializeForm()
     {
-        Text = "Cisco Topology - کشف و بررسی تجهیزات";
+        Text = "Cisco Network Scanner";
         Font = new Font("Segoe UI", 10F);
         StartPosition = FormStartPosition.CenterScreen;
         MinimumSize = new Size(760, 680);
@@ -147,8 +150,9 @@ public sealed class ConnectionForm : Form
         var version = Assembly.GetEntryAssembly()?.GetName().Version?.ToString(3) ?? "1.0.0";
         var layout = new TableLayoutPanel
         {
-            Dock = DockStyle.Fill, Padding = new Padding(48), ColumnCount = 1, RowCount = 6
+            Dock = DockStyle.Fill, Padding = new Padding(48), ColumnCount = 1, RowCount = 7
         };
+        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
@@ -180,6 +184,8 @@ public sealed class ConnectionForm : Form
         };
         link.LinkClicked += (_, _) => Process.Start(new ProcessStartInfo(link.Text) { UseShellExecute = true });
         layout.Controls.Add(link);
+        _aboutUpdateButton.Click += async (_, _) => await CheckForUpdatesAsync(true);
+        layout.Controls.Add(_aboutUpdateButton);
         _aboutTab.Controls.Add(layout);
     }
 
@@ -196,23 +202,30 @@ public sealed class ConnectionForm : Form
                 LocalizationManager.SetLanguage(language.Code);
         };
         _toolbar.Items.Add(_languageCombo);
-        _toolbar.Items.Add(new ToolStripSeparator());
-        _toolbar.Items.Add(_updateButton);
-        _updateButton.Click += async (_, _) => await CheckForUpdatesAsync(true);
     }
 
     private void LanguageChanged(object? sender, EventArgs e)
     {
         LocalizationManager.Apply(this);
         _languageLabel.Text = LocalizationManager.T("زبان");
-        _updateButton.Text = LocalizationManager.T("بررسی بروزرسانی");
+        _aboutUpdateButton.Text = LocalizationManager.T("بررسی بروزرسانی");
         _toolbar.RightToLeft = LocalizationManager.Current.IsRightToLeft ? RightToLeft.Yes : RightToLeft.No;
+        UpdateWindowTitle();
         RefreshDeviceRowsLanguage();
+    }
+
+    private void UpdateWindowTitle()
+    {
+        var version = Assembly.GetEntryAssembly()?.GetName().Version?.ToString(3) ?? "1.0.0";
+        var applicationName = LocalizationManager.Current.Code.Equals("fa", StringComparison.OrdinalIgnoreCase)
+            ? "کشف شبکه سیسکو"
+            : "Cisco Network Scanner";
+        Text = $"{applicationName} - {version}";
     }
 
     private async Task CheckForUpdatesAsync(bool showCurrentMessage)
     {
-        _updateButton.Enabled = false;
+        _aboutUpdateButton.Enabled = false;
         try
         {
             var update = await GitHubUpdateChecker.CheckAsync();
@@ -240,7 +253,7 @@ public sealed class ConnectionForm : Form
         {
             MessageBox.Show(ex.Message, LocalizationManager.T("بررسی بروزرسانی"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
-        finally { _updateButton.Enabled = true; }
+        finally { _aboutUpdateButton.Enabled = true; }
     }
 
     protected override void Dispose(bool disposing)

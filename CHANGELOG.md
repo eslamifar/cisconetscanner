@@ -20,6 +20,8 @@ This file summarizes the important user-visible changes in Cisco Network Scanner
 - A retained workbook row is removed only when reliable current evidence shows that a different MAC address owns the same physical switch port.
 - Device status, confidence, detection, network scan values, and dynamic progress messages are localized more consistently.
 - The About, search, discovered devices, network scan, and credential interfaces now follow the selected language more completely.
+- The main window title now uses the localized product name and displays the installed version.
+- The manual update check action has moved from the top toolbar to the About tab.
 
 ### Fixed
 
