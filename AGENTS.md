@@ -11,3 +11,7 @@
 - Treat every user-facing text addition, change, or removal as a localization change. Never hard-code UI text.
 - Keep the keys and intended meaning synchronized across every file under `src/CiscoTopology.WinForms/Languages` (currently `en.json` and `fa.json`), update all affected language files in the same change, and verify that both LTR and RTL layouts still render correctly.
 - When adding a new language, apply the same synchronization rule to its translation file as well.
+- For every release, update the documented current version in `README.md` and add a dedicated section to
+  `CHANGELOG.md` that accurately summarizes the user-visible changes compared with the immediately previous version.
+- Do not publish a tag or GitHub Release until the version in the Markdown documentation, `CHANGELOG.md`,
+  `Directory.Build.props`, and the release tag all match.
