@@ -27,6 +27,11 @@ public sealed class FileMacInventoryRepository : IMacInventoryRepository
         }
     }
 
+    public IReadOnlyCollection<MacInventoryEntry> GetAll()
+    {
+        lock (_sync) return Load();
+    }
+
     public void Replace(IReadOnlyCollection<MacInventoryEntry> entries)
     {
         lock (_sync)

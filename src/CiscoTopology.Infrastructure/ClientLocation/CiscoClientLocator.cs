@@ -249,12 +249,14 @@ public sealed class CiscoClientLocator(
                     credentialStore.Get(deviceIp) ?? command.Credential);
                 var hostname = CiscoOutputParser.ParseHostname(
                     session.Run("show running-config | include ^hostname"), deviceIp);
-                devices.Add(new(hostname, deviceIp, true, "قابل دسترسی", null));
+                var details = CiscoOutputParser.ParseDeviceDetails(
+                    session.Run("show version", TimeSpan.FromSeconds(35)));
+                devices.Add(new(hostname, deviceIp, true, "قابل دسترسی", null, details));
 
                 foreach (var neighbor in CiscoOutputParser.ParseCdpNeighbors(
                              session.Run("show cdp neighbors detail", TimeSpan.FromSeconds(35))))
                 {
-                    links.Add(new(deviceIp, neighbor.LocalInterface, neighbor.IpAddress));
+                    links.Add(new(deviceIp, neighbor.LocalInterface, neighbor.IpAddress, neighbor.RemoteInterface));
                     if (queued.Count >= maxDevices) break;
                     if (queued.Add(neighbor.IpAddress)) queue.Enqueue(neighbor.IpAddress);
                 }

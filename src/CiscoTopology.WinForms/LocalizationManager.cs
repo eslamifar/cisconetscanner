@@ -37,10 +37,21 @@ public static class LocalizationManager
     {
         var language = Languages.FirstOrDefault(x => x.Code.Equals(code, StringComparison.OrdinalIgnoreCase));
         if (language is null || language == Current) return;
+        var previousCode = Current.Code;
+        ApplicationLog.Write("INFO", "Localization", $"Changing language from {previousCode} to {language.Code}.");
         Current = language;
         Directory.CreateDirectory(Path.GetDirectoryName(SettingsPath)!);
         File.WriteAllText(SettingsPath, code);
-        LanguageChanged?.Invoke(null, EventArgs.Empty);
+        try
+        {
+            LanguageChanged?.Invoke(null, EventArgs.Empty);
+            ApplicationLog.Write("INFO", "Localization", $"Language changed successfully to {language.Code}.");
+        }
+        catch (Exception ex)
+        {
+            ApplicationLog.Write("ERROR", "Localization", $"Language change from {previousCode} to {language.Code} failed.", ex);
+            throw;
+        }
     }
 
     public static void Apply(Control root)
@@ -130,6 +141,10 @@ public static class LocalizationManager
             ["نتیجه‌ی جدید در cache ذخیره شد."] = "The new result was saved in the cache.",
             ["به‌روزرسانی پایگاه MAC ناقص بود و snapshot قبلی حفظ شد."] = "The MAC inventory update was incomplete; the previous snapshot was preserved.",
             ["در حال دریافت نگاشت‌های IP/MAC از Ciscoها"] = "Retrieving IP/MAC mappings from Cisco devices",
+            ["حداقل یک CIDR معتبر وارد کنید؛ نمونه: 192.168.0.0/22, 192.168.100.0/24"] = "Enter at least one valid CIDR; example: 192.168.0.0/22, 192.168.100.0/24",
+            ["هر شبکه نباید بزرگ‌تر از /16 باشد."] = "Each network must not be larger than /16.",
+            ["برای جلوگیری از اسکن بسیار سنگین، مجموع آدرس‌های شبکه‌ها نباید بیشتر از 65536 باشد."] = "To prevent an excessively large scan, the networks must contain no more than 65,536 addresses in total.",
+            ["CIDR معتبر نیست؛ نمونه صحیح: 192.168.0.0/22"] = "The CIDR is invalid; valid example: 192.168.0.0/22",
             ["نام کاربری یا رمز عبور SSH صحیح نیست."] = "The SSH username or password is incorrect.",
             ["خطا در مذاکره یا اجرای دستورات SSH."] = "SSH negotiation or command execution failed."
         };
@@ -153,8 +168,9 @@ public static class LocalizationManager
     private static readonly (string Pattern, string Replacement)[] RuntimePatterns =
     [
         (@"^اسکن IPها: (.+) از (.+)$", "Scanning IP addresses: $1 of $2"),
-        (@"^اسکن کامل شد؛ (.+) IP در فایل Excel ثبت شد\.$", "Scan completed; $1 IP addresses were saved to Excel."),
+        (@"^اسکن کامل شد؛ (.+) دستگاه در فایل Excel ثبت شد\.$", "Scan completed; $1 devices were saved to Excel."),
         (@"^خواندن IP/MAC از (.+)$", "Reading IP/MAC data from $1"),
+        (@"^بررسی پورت‌های فعال و جدول MAC روی (.+)$", "Checking active ports and the MAC table on $1"),
         (@"^نگاشت قبلی ورودی به MAC از cache خوانده شد: (.+)$", "Loaded the cached input-to-MAC mapping: $1"),
         (@"^نام (.+) به IP (.+) تبدیل شد\.$", "Resolved name $1 to IP $2."),
         (@"^IP (.+) بدون نیاز به Cisco به MAC (.+) تبدیل شد\.$", "Resolved IP $1 to MAC $2 without Cisco."),

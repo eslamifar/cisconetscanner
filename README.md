@@ -7,20 +7,26 @@
 Cisco Network Scanner is a Windows desktop application for discovering Cisco switches, validating SSH access,
 building a persistent MAC address inventory, and locating a client device on the most likely physical switch port.
 
-Current stable version: **1.0.2**
+Current stable version: **1.0.3**
 
 ## Features
 
 - Discovers neighboring Cisco devices through CDP and validates SSH/Enable access.
 - Supports different credentials per device and stores successful credentials securely with Windows DPAPI.
 - Builds a persistent inventory of MAC addresses from all accessible switches and ports.
+- Draws a CDP-based Cisco topology map with the most-connected switch centered and local/remote port labels.
 - Accepts a computer name, IPv4 address, or MAC address as the search target.
 - Resolves computer names through DNS and converts IP addresses to MAC addresses before searching switches.
 - Verifies cached results against live Cisco data and falls back to a complete search when required.
 - Uses MAC tables, ARP, Device Tracking, DHCP Snooping, authentication sessions, CDP, and LLDP evidence.
 - Distinguishes likely endpoint ports from inter-switch paths and reports confidence and evidence.
-- Scans an IPv4 CIDR range and exports or updates results in a persistent Excel workbook.
+- Scans one or more IPv4 CIDR ranges and inspects connected switch ports for endpoints outside those ranges.
+- Supports scheduled automatic network scans while the application remains open.
+- Filters network-scan results by free text and by a specific Cisco device.
+- Exports a persistent Excel workbook with a History sheet that records device changes.
+- Displays the model, IOS version, and serial number reported by accessible Cisco devices.
 - Keeps diagnostic logs that can be copied without exposing saved credentials.
+- Captures application failures in local rotating logs and can optionally queue privacy-protected error reports.
 - Includes Persian and English interfaces with automatic RTL/LTR layout.
 - Loads languages from JSON files, allowing additional languages without recompiling the application.
 - Checks the latest public GitHub Release at startup, downloads the Setup in-app with progress and cancellation,

@@ -1,5 +1,6 @@
 using CiscoTopology.Infrastructure;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 
 namespace CiscoTopology.WinForms;
 
@@ -12,14 +13,61 @@ static class Program
     static void Main()
     {
         ApplicationConfiguration.Initialize();
-        LocalizationManager.Initialize();
+        ApplicationLog.Initialize();
+        RegisterGlobalExceptionHandlers();
 
-        var services = new ServiceCollection();
-        services.AddLogging();
-        services.AddCiscoClientLocation();
-        services.AddTransient<ConnectionForm>();
+        try
+        {
+            LocalizationManager.Initialize();
 
-        using var provider = services.BuildServiceProvider();
-        System.Windows.Forms.Application.Run(provider.GetRequiredService<ConnectionForm>());
-    }    
+            var services = new ServiceCollection();
+            services.AddLogging(builder => builder.AddProvider(new FileLoggerProvider()));
+            services.AddCiscoClientLocation();
+            services.AddTransient<ConnectionForm>();
+
+            using var provider = services.BuildServiceProvider();
+            RemoteErrorReporter.RequestUpload();
+            System.Windows.Forms.Application.Run(provider.GetRequiredService<ConnectionForm>());
+            ApplicationLog.Write("INFO", "Application", "Application closed normally.");
+        }
+        catch (Exception ex)
+        {
+            ApplicationLog.Write("FATAL", "Application", "Fatal error during application startup or shutdown.", ex);
+            RemoteErrorReporter.Capture(ex, "ApplicationLifecycle", "Fatal");
+            MessageBox.Show(Localized($"یک خطای جدی رخ داد. جزئیات در این فایل ذخیره شد:\n{ApplicationLog.CurrentLogPath}",
+                    $"A fatal error occurred. Details were saved to:\n{ApplicationLog.CurrentLogPath}"),
+                Localized("کشف شبکه سیسکو", "Cisco Network Scanner"), MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+    }
+
+    private static void RegisterGlobalExceptionHandlers()
+    {
+        System.Windows.Forms.Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
+        System.Windows.Forms.Application.ThreadException += (_, args) =>
+        {
+            ApplicationLog.Write("ERROR", "UI", "Unhandled Windows Forms exception.", args.Exception);
+            RemoteErrorReporter.Capture(args.Exception, "WindowsFormsUI", "Error");
+            MessageBox.Show(Localized($"یک خطای پیش‌بینی‌نشده رخ داد. فایل لاگ در این مسیر است:\n{ApplicationLog.CurrentLogPath}",
+                    $"An unexpected error occurred. The program log is available at:\n{ApplicationLog.CurrentLogPath}"),
+                Localized("کشف شبکه سیسکو", "Cisco Network Scanner"), MessageBoxButtons.OK, MessageBoxIcon.Error);
+        };
+        AppDomain.CurrentDomain.UnhandledException += (_, args) =>
+        {
+            var exception = args.ExceptionObject as Exception;
+            ApplicationLog.Write("FATAL", "AppDomain", $"Unhandled exception. IsTerminating={args.IsTerminating}", exception);
+            RemoteErrorReporter.Capture(exception, "AppDomain", "Fatal");
+        };
+        TaskScheduler.UnobservedTaskException += (_, args) =>
+        {
+            ApplicationLog.Write("ERROR", "TaskScheduler", "Unobserved background task exception.", args.Exception);
+            RemoteErrorReporter.Capture(args.Exception, "TaskScheduler", "Error");
+            args.SetObserved();
+        };
+    }
+
+    private static string Localized(string persian, string english)
+    {
+        try { return LocalizationManager.Current?.Code == "fa" ? persian : english; }
+        catch { return english; }
+    }
 }

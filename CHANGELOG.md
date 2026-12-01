@@ -2,6 +2,40 @@
 
 This file summarizes the important user-visible changes in Cisco Network Scanner releases.
 
+## 1.0.3 - 2026-12-01
+
+### Added
+
+- A topology view under Discovered devices that draws CDP links between Cisco devices, centers the most-connected
+  switch, and labels both ends of each link with the reported local and remote ports.
+- Support for scanning multiple comma-, semicolon-, or line-separated CIDR networks in one operation.
+- Live switch-port inspection during network scans so connected endpoint MAC addresses outside the requested CIDRs
+  can still be recorded; IP information is included when ARP, Device Tracking, or DHCP Snooping provides a binding.
+- A Cisco-device selector alongside the free-text network-scan table filter.
+- Configurable automatic network-scan refresh intervals in minutes, hours, or days while the program is running.
+- An Excel `History` sheet that records added, updated, removed, and reassigned device information.
+- Model, IOS version, and serial-number details for successfully accessed Cisco devices.
+- Rotating local application logs, global exception capture, a direct link to the log folder, and optional
+  privacy-protected remote error-report queuing.
+
+### Changed
+
+- The Network scan CIDR input now occupies a full-width row and accepts multiple network ranges.
+- Every network scan refreshes live MAC tables and connected-port state before correlating endpoints.
+- The persistent MAC inventory keeps the previous snapshot when a complete live refresh cannot be obtained.
+- Network-scan results now combine live switch observations with retained inventory data and include MAC-only
+  connected endpoints when no reliable IP binding is available.
+- The Discovered devices page is divided into Information and Topology views.
+- Discovery details now use `show version` to report available hardware and software identity information.
+- Newly added controls, progress messages, values, and validation errors are synchronized in Persian and English.
+
+### Fixed
+
+- Stale scan rows remaining visible when a new network scan starts.
+- Mixed-language confidence, port-path, and unknown values in English mode.
+- Application failures during language changes or background operations being difficult to diagnose.
+- Table filtering not being combinable with a specific Cisco-device scope.
+
 ## 1.0.2 - 2026-11-30
 
 ### Added

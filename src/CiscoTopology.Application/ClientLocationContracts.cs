@@ -13,9 +13,14 @@ public sealed record DiscoveredCiscoDevice(
     string IpAddress,
     bool IsAccessible,
     string Status,
-    string? ErrorMessage);
+    string? ErrorMessage,
+    string? DeviceDetails = null);
 
-public sealed record DiscoveredCiscoLink(string SourceIpAddress, string SourceInterface, string TargetIpAddress);
+public sealed record DiscoveredCiscoLink(
+    string SourceIpAddress,
+    string SourceInterface,
+    string TargetIpAddress,
+    string? TargetInterface = null);
 
 public sealed record NetworkDiscoveryResult(
     IReadOnlyCollection<DiscoveredCiscoDevice> Devices,
@@ -70,6 +75,7 @@ public sealed record MacInventoryRefreshResult(int DeviceCount, int EntryCount, 
 
 public interface IMacInventoryRepository
 {
+    IReadOnlyCollection<MacInventoryEntry> GetAll();
     IReadOnlyCollection<MacInventoryEntry> Find(string macAddress);
     void Replace(IReadOnlyCollection<MacInventoryEntry> entries);
 }

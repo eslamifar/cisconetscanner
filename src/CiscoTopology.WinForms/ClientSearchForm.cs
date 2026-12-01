@@ -310,9 +310,17 @@ public sealed class ClientSearchForm : Form
                      .OrderByDescending(x => x.IsAccessible)
                      .ThenBy(x => IpSortKey(x.IpAddress), StringComparer.Ordinal))
         {
-            var row = _devicesGrid.Rows.Add(device.Name, device.IpAddress, TranslateDeviceStatus(device.Status), device.ErrorMessage ?? string.Empty);
+            var row = _devicesGrid.Rows.Add(device.Name, device.IpAddress, TranslateDeviceStatus(device.Status),
+                device.IsAccessible ? LocalizeDeviceDetails(device.DeviceDetails) : LocalizationManager.T(device.ErrorMessage ?? string.Empty));
             if (!device.IsAccessible) _devicesGrid.Rows[row].DefaultCellStyle.ForeColor = Color.Firebrick;
         }
+    }
+
+    private static string LocalizeDeviceDetails(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value) || LocalizationManager.Current.Code != "fa") return value ?? string.Empty;
+        return value.Replace("Model:", "مدل:", StringComparison.Ordinal)
+            .Replace("Serial:", "سریال:", StringComparison.Ordinal);
     }
 
     private static string IpSortKey(string ipAddress) => IPAddress.TryParse(ipAddress, out var parsed)

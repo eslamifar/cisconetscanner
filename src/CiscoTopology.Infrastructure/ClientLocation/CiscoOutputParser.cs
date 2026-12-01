@@ -31,6 +31,20 @@ internal static partial class CiscoOutputParser
     public static string ParseHostname(string output, string fallback) =>
         Match(output, @"(?mi)^hostname\s+(\S+)") ?? fallback;
 
+    public static string ParseDeviceDetails(string output)
+    {
+        var model = Match(output, @"(?mi)^Model (?:number|Number)\s*:\s*(\S+)")
+                    ?? Match(output, @"(?mi)^cisco\s+(\S+)\s+\(.+?\) processor");
+        var version = Match(output, @"(?mi)\bVersion\s+([^,\r\n]+)");
+        var serial = Match(output, @"(?mi)^System [Ss]erial [Nn]umber\s*:\s*(\S+)")
+                     ?? Match(output, @"(?mi)^Processor board ID\s+(\S+)");
+        var parts = new List<string>();
+        if (!string.IsNullOrWhiteSpace(model)) parts.Add($"Model: {model.Trim()}");
+        if (!string.IsNullOrWhiteSpace(version)) parts.Add($"IOS: {version.Trim()}");
+        if (!string.IsNullOrWhiteSpace(serial)) parts.Add($"Serial: {serial.Trim()}");
+        return string.Join(" | ", parts);
+    }
+
     public static string? ParseArpMac(string output, string ipAddress)
     {
         foreach (var line in output.Replace("\r", string.Empty).Split('\n'))
@@ -87,8 +101,9 @@ internal static partial class CiscoOutputParser
         {
             var ip = Match(block, @"(?mi)(?:IP address|IPv4 Address):\s*(\d{1,3}(?:\.\d{1,3}){3})");
             var localInterface = Match(block, @"(?mi)^Interface:\s*([^,]+)");
+            var remoteInterface = Match(block, @"(?mi)^Port ID \(outgoing port\):\s*(.+)$")?.Trim();
             if (ip is not null && localInterface is not null && IPAddress.TryParse(ip, out _))
-                result.Add(new(ip, localInterface.Trim()));
+                result.Add(new(ip, localInterface.Trim(), remoteInterface));
         }
         return result;
     }
@@ -125,7 +140,7 @@ internal static partial class CiscoOutputParser
 
     internal sealed record MacTableEntry(string Vlan, string InterfaceName);
     internal sealed record FullMacTableEntry(string Vlan, string InterfaceName, string MacAddress);
-    internal sealed record CdpNeighbor(string IpAddress, string LocalInterface);
+    internal sealed record CdpNeighbor(string IpAddress, string LocalInterface, string? RemoteInterface);
     internal sealed record IpMacBinding(string IpAddress, string MacAddress);
 
     [GeneratedRegex("[^0-9A-Fa-f]")]
