@@ -13,6 +13,7 @@ public sealed class NetworkScanService(
     IDeviceCredentialStore credentialStore,
     IMacInventoryRepository macInventory) : INetworkScanService
 {
+    public void ClearStoredData() => macInventory.Clear();
     public async Task<NetworkScanResult> ScanAsync(
         NetworkScanCommand command,
         IProgress<ClientLocationProgress>? progress = null,
@@ -87,7 +88,9 @@ public sealed class NetworkScanService(
                 confidence,
                 evidence,
                 "فعال",
-                scannedAt));
+                scannedAt,
+                best?.Description,
+                best?.PortDetails));
         }
 
         var representedMacs = entries.Where(x => !string.IsNullOrWhiteSpace(x.MacAddress))
@@ -100,8 +103,52 @@ public sealed class NetworkScanService(
             entries.Add(new(CiscoOutputParser.FormatMac(group.Key), string.Empty,
                 CiscoOutputParser.FormatMac(group.Key), best.Vlan, InterfaceMode(best, command.Links), best.InterfaceName,
                 best.DeviceIpAddress, best.DeviceName, "متوسط", "MAC روی پورت متصل دیده شد؛ IP پیدا نشد",
-                "فعال روی پورت", scannedAt));
+                "فعال روی پورت", scannedAt, best.Description, best.PortDetails));
         }
+
+        foreach (var port in livePorts.Ports.Where(x =>
+                     x.Status.Equals("connected", StringComparison.OrdinalIgnoreCase)))
+        {
+            entries.Add(new(string.IsNullOrWhiteSpace(port.Description) ? port.InterfaceName : port.Description,
+                string.Empty, null, port.Vlan,
+                IsInfrastructurePort(port.DeviceIpAddress, port.InterfaceName, command.Links) ? "Trunk/Path" :
+                port.Vlan.Equals("trunk", StringComparison.OrdinalIgnoreCase) ? "Trunk" : "Access/Endpoint",
+                port.InterfaceName, port.DeviceIpAddress,
+                port.DeviceName, "نامشخص", "پورت متصل است؛ MAC و IP پیدا نشد", "فعال روی پورت",
+                scannedAt, port.Description, port.PortDetails, true));
+        }
+
+        foreach (var port in livePorts.Ports.Where(x =>
+                     !x.Status.Equals("connected", StringComparison.OrdinalIgnoreCase)))
+        {
+            entries.Add(new(string.IsNullOrWhiteSpace(port.Description) ? port.InterfaceName : port.Description,
+                string.Empty, null, port.Vlan,
+                port.Vlan.Equals("trunk", StringComparison.OrdinalIgnoreCase) ? "Trunk" : "Access/Endpoint",
+                port.InterfaceName, port.DeviceIpAddress, port.DeviceName, "نامشخص",
+                "پورت در حال حاضر متصل نیست", "قطع", scannedAt, port.Description, port.PortDetails, true));
+        }
+
+        // Keep a summary row only when the physical port has no concrete MAC/device row.
+        // Multiple IP aliases for the same MAC on one port are one physical attachment.
+        var concretePortKeys = entries.Where(x => !x.IsPortSummary && !string.IsNullOrWhiteSpace(x.SwitchIpAddress) &&
+                                                  !string.IsNullOrWhiteSpace(x.InterfaceName))
+            .Select(x => PhysicalPortKey(x.SwitchIpAddress!, x.InterfaceName!))
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        entries.RemoveAll(x => x.IsPortSummary && !string.IsNullOrWhiteSpace(x.SwitchIpAddress) &&
+                               !string.IsNullOrWhiteSpace(x.InterfaceName) &&
+                               concretePortKeys.Contains(PhysicalPortKey(x.SwitchIpAddress!, x.InterfaceName!)));
+        entries = entries.GroupBy(x => x.IsPortSummary || string.IsNullOrWhiteSpace(x.MacAddress)
+                ? $"summary|{x.SwitchIpAddress}|{InterfaceKey(x.InterfaceName ?? string.Empty)}|{x.DeviceName}"
+                : $"device|{x.SwitchIpAddress}|{InterfaceKey(x.InterfaceName ?? string.Empty)}|{MacKey(x.MacAddress)}",
+                StringComparer.OrdinalIgnoreCase)
+            .Select(group => group.OrderByDescending(x => !string.IsNullOrWhiteSpace(x.IpAddress))
+                .ThenByDescending(x => !string.Equals(x.DeviceName, x.IpAddress, StringComparison.OrdinalIgnoreCase))
+                .First()).ToList();
+
+        var portSummaryCount = entries.Count(x => x.IsPortSummary);
+        logger.LogInformation("Network scan port coverage: parsed={ParsedPortCount}; summaries={SummaryCount}; switches={SwitchCount}.",
+            livePorts.Ports.Count, portSummaryCount,
+            livePorts.Ports.Select(x => x.DeviceIpAddress).Distinct(StringComparer.OrdinalIgnoreCase).Count());
 
         var workbookPath = SaveWorkbook(entries, networks);
         progress?.Report(new($"اسکن کامل شد؛ {entries.Count} دستگاه در فایل Excel ثبت شد.", entries.Count, addresses.Count));
@@ -113,6 +160,7 @@ public sealed class NetworkScanService(
     {
         var entries = new List<MacInventoryEntry>();
         var activePorts = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var portInventory = new List<PortInventory>();
         var failed = 0;
         var index = 0;
         foreach (var deviceIp in command.DeviceIpAddresses.Distinct(StringComparer.OrdinalIgnoreCase))
@@ -126,14 +174,32 @@ public sealed class NetworkScanService(
                 var hostname = CiscoOutputParser.ParseHostname(
                     session.Run("show running-config | include ^hostname"), deviceIp);
                 var statusOutput = TryRun(session, "show interfaces status");
-                foreach (var interfaceName in ParseConnectedInterfaces(statusOutput))
-                    activePorts.Add(PhysicalPortKey(deviceIp, interfaceName));
+                var descriptions = ParseInterfaceDescriptions(TryRun(session, "show interfaces description"));
+                var switchportDetails = ParseSwitchportDetails(TryRun(session, "show interfaces switchport"));
+                var allPorts = ParseInterfaceStatuses(statusOutput).Select(port => port with
+                {
+                    Description = descriptions.GetValueOrDefault(InterfaceKey(port.InterfaceName), port.Description),
+                    PortDetails = CombineDetails(
+                        $"Status={port.Status}; Duplex={port.Duplex}; Speed={port.Speed}; Type={port.MediaType}",
+                        switchportDetails.GetValueOrDefault(InterfaceKey(port.InterfaceName)))
+                }).ToList();
+                logger.LogInformation("Port inventory read from {DeviceIp} ({DeviceName}): {PortCount} ports.",
+                    deviceIp, hostname, allPorts.Count);
+                var connectedPorts = allPorts.Where(port =>
+                    port.Status.Equals("connected", StringComparison.OrdinalIgnoreCase)).ToList();
+                foreach (var port in connectedPorts)
+                    activePorts.Add(PhysicalPortKey(deviceIp, port.InterfaceName));
                 var macOutput = session.Run("show mac address-table", TimeSpan.FromSeconds(45));
                 var deviceEntries = CiscoOutputParser.ParseAllMacTable(macOutput);
                 if (deviceEntries.Count == 0)
                     deviceEntries = CiscoOutputParser.ParseAllMacTable(session.Run("show mac-address-table", TimeSpan.FromSeconds(45)));
                 entries.AddRange(deviceEntries.Select(x => new MacInventoryEntry(hostname, deviceIp, x.InterfaceName,
-                    x.Vlan, CiscoOutputParser.FormatMac(x.MacAddress), DateTimeOffset.UtcNow)));
+                    x.Vlan, CiscoOutputParser.FormatMac(x.MacAddress), DateTimeOffset.UtcNow,
+                    allPorts.FirstOrDefault(port => InterfaceKey(port.InterfaceName) == InterfaceKey(x.InterfaceName))?.Description,
+                    allPorts.FirstOrDefault(port => InterfaceKey(port.InterfaceName) == InterfaceKey(x.InterfaceName))?.PortDetails)));
+                portInventory.AddRange(allPorts.Select(port => new PortInventory(hostname, deviceIp,
+                    port.InterfaceName, port.Status, port.Vlan, port.Duplex, port.Speed, port.MediaType,
+                    port.Description, port.PortDetails)));
             }
             catch (Exception ex)
             {
@@ -141,18 +207,93 @@ public sealed class NetworkScanService(
                 logger.LogWarning(ex, "Could not inspect live ports on {DeviceIp}", deviceIp);
             }
         }
-        return new(entries, activePorts, failed);
+        return new(entries, activePorts, portInventory, failed);
     }
 
-    private static IReadOnlyCollection<string> ParseConnectedInterfaces(string output)
+    private static IReadOnlyCollection<InterfaceStatus> ParseInterfaceStatuses(string output)
     {
-        var result = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var result = new List<InterfaceStatus>();
+        var lines = output.Replace("\r", string.Empty).Split('\n');
+        var header = lines.FirstOrDefault(line => line.TrimStart().StartsWith("Port", StringComparison.OrdinalIgnoreCase) &&
+                                                 line.Contains("Status", StringComparison.OrdinalIgnoreCase) &&
+                                                 line.Contains("Vlan", StringComparison.OrdinalIgnoreCase));
+        if (header is null) return result;
+        var portStart = header.IndexOf("Port", StringComparison.OrdinalIgnoreCase);
+        var nameStart = header.IndexOf("Name", StringComparison.OrdinalIgnoreCase);
+        var statusStart = header.IndexOf("Status", StringComparison.OrdinalIgnoreCase);
+        var vlanStart = header.IndexOf("Vlan", StringComparison.OrdinalIgnoreCase);
+        var duplexStart = header.IndexOf("Duplex", StringComparison.OrdinalIgnoreCase);
+        var speedStart = header.IndexOf("Speed", StringComparison.OrdinalIgnoreCase);
+        var typeStart = header.IndexOf("Type", StringComparison.OrdinalIgnoreCase);
+        if (new[] { portStart, nameStart, statusStart, vlanStart, duplexStart, speedStart, typeStart }.Any(x => x < 0))
+            return result;
+
+        foreach (var line in lines.Skip(Array.IndexOf(lines, header) + 1))
+        {
+            var interfaceName = Slice(line, portStart, nameStart).Trim();
+            if (!System.Text.RegularExpressions.Regex.IsMatch(interfaceName, @"^[A-Za-z][A-Za-z-]*\d")) continue;
+            result.Add(new(interfaceName, Slice(line, nameStart, statusStart).Trim(),
+                Slice(line, statusStart, vlanStart).Trim(), Slice(line, vlanStart, duplexStart).Trim(),
+                Slice(line, duplexStart, speedStart).Trim(), Slice(line, speedStart, typeStart).Trim(),
+                typeStart < line.Length ? line[typeStart..].Trim() : string.Empty, string.Empty));
+        }
+        return result;
+    }
+
+    private static string Slice(string value, int start, int end)
+    {
+        if (start >= value.Length || end <= start) return string.Empty;
+        return value.Substring(start, Math.Min(end, value.Length) - start);
+    }
+
+    private static IReadOnlyDictionary<string, string> ParseSwitchportDetails(string output)
+    {
+        var result = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        string? interfaceName = null;
+        var details = new List<string>();
         foreach (var line in output.Replace("\r", string.Empty).Split('\n'))
         {
-            var columns = line.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
-            if (columns.Length < 2 || !columns.Any(x => x.Equals("connected", StringComparison.OrdinalIgnoreCase))) continue;
-            if (columns[0].StartsWith("Port", StringComparison.OrdinalIgnoreCase)) continue;
-            result.Add(columns[0]);
+            if (line.StartsWith("Name:", StringComparison.OrdinalIgnoreCase))
+            {
+                Save();
+                interfaceName = line[(line.IndexOf(':') + 1)..].Trim();
+                continue;
+            }
+            foreach (var label in new[]
+                     {
+                         "Operational Mode:", "Access Mode VLAN:", "Trunking Native Mode VLAN:",
+                         "Trunking VLANs Enabled:", "Voice VLAN:"
+                     })
+            {
+                if (line.TrimStart().StartsWith(label, StringComparison.OrdinalIgnoreCase))
+                    details.Add(line.Trim());
+            }
+        }
+        Save();
+        return result;
+
+        void Save()
+        {
+            if (!string.IsNullOrWhiteSpace(interfaceName) && details.Count > 0)
+                result[InterfaceKey(interfaceName)] = string.Join("; ", details);
+            details.Clear();
+        }
+    }
+
+    private static string CombineDetails(params string?[] values) =>
+        string.Join("; ", values.Where(value => !string.IsNullOrWhiteSpace(value)));
+
+    private static IReadOnlyDictionary<string, string> ParseInterfaceDescriptions(string output)
+    {
+        var result = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var line in output.Replace("\r", string.Empty).Split('\n'))
+        {
+            var match = System.Text.RegularExpressions.Regex.Match(line,
+                @"^\s*(?<port>\S+)\s+(?:admin\s+down|up|down)\s+(?:up|down)\s*(?<description>.*)$",
+                System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+            if (!match.Success) continue;
+            var description = match.Groups["description"].Value.Trim();
+            if (description.Length > 0) result[InterfaceKey(match.Groups["port"].Value)] = description;
         }
         return result;
     }
@@ -225,7 +366,7 @@ public sealed class NetworkScanService(
                     ?? workbook.AddWorksheet("شبکه");
         var history = EnsureHistorySheet(workbook);
         sheet.RightToLeft = true;
-        var headers = new[] { "نام دستگاه", "آی پی فعلی", "مک", "VLAN", "نوع پورت", "پورت", "IP سیسکو", "سیسکو", "سطح اطمینان", "شواهد", "وضعیت", "آخرین اسکن" };
+        var headers = new[] { "نام دستگاه", "آی پی فعلی", "مک", "VLAN", "نوع پورت", "پورت", "IP سیسکو", "سیسکو", "سطح اطمینان", "شواهد", "وضعیت", "آخرین اسکن", "توضیحات پورت", "جزئیات پورت", "نوع رکورد" };
         for (var column = 1; column <= headers.Length; column++) sheet.Cell(1, column).Value = headers[column - 1];
 
         // An offline device remains in the workbook. It is removed only when a reliable current
@@ -260,18 +401,32 @@ public sealed class NetworkScanService(
 
         var existingByIp = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         var existingByMac = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        var existingPortSummaries = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         for (var row = 2; row <= Math.Max(1, sheet.LastRowUsed()?.RowNumber() ?? 1); row++)
         {
             var ip = sheet.Cell(row, 2).GetString().Trim();
             var mac = MacKey(sheet.Cell(row, 3).GetString());
             if (!string.IsNullOrWhiteSpace(ip)) existingByIp[ip] = row;
             if (mac.Length == 12) existingByMac[mac] = row;
+            var switchIp = sheet.Cell(row, 7).GetString().Trim();
+            var port = sheet.Cell(row, 6).GetString().Trim();
+            var recordType = sheet.Cell(row, 15).GetString().Trim();
+            var inferredPortSummary = recordType.Equals("Port", StringComparison.OrdinalIgnoreCase) ||
+                                      (string.IsNullOrWhiteSpace(ip) && mac.Length != 12);
+            if (inferredPortSummary && !string.IsNullOrWhiteSpace(switchIp) && !string.IsNullOrWhiteSpace(port))
+                existingPortSummaries[PhysicalPortKey(switchIp, port)] = row;
         }
         var seenRows = new HashSet<int>();
         foreach (var entry in scannedEntries)
         {
             var macKey = MacKey(entry.MacAddress ?? string.Empty);
-            var row = existingByIp.TryGetValue(entry.IpAddress, out var ipRow)
+            var row = entry.IsPortSummary && !string.IsNullOrWhiteSpace(entry.SwitchIpAddress) &&
+                      !string.IsNullOrWhiteSpace(entry.InterfaceName) &&
+                      existingPortSummaries.TryGetValue(
+                          PhysicalPortKey(entry.SwitchIpAddress, entry.InterfaceName), out var summaryRow)
+                ? summaryRow
+                : !string.IsNullOrWhiteSpace(entry.IpAddress) &&
+                      existingByIp.TryGetValue(entry.IpAddress, out var ipRow)
                 ? ipRow
                 : macKey.Length == 12 && existingByMac.TryGetValue(macKey, out var macRow)
                     ? macRow
@@ -283,7 +438,7 @@ public sealed class NetworkScanService(
             var current = new DeviceSnapshot(effectiveName, entry.IpAddress, entry.MacAddress ?? string.Empty,
                 entry.Vlan ?? string.Empty, entry.InterfaceMode ?? string.Empty, entry.InterfaceName ?? string.Empty,
                 entry.SwitchIpAddress ?? string.Empty, entry.SwitchName ?? string.Empty, entry.ConfidenceLevel,
-                entry.Evidence, entry.Status);
+                entry.Evidence, entry.Status, entry.Description ?? string.Empty, entry.PortDetails ?? string.Empty);
             var changedFields = ChangedFields(previous, current);
             if (previous.IsEmpty)
                 AppendHistory(history, "Added", "New device", previous, current, entry.ScannedAt);
@@ -303,8 +458,14 @@ public sealed class NetworkScanService(
             sheet.Cell(row, 11).Value = entry.Status;
             sheet.Cell(row, 12).Value = entry.ScannedAt.LocalDateTime;
             sheet.Cell(row, 12).Style.DateFormat.Format = "yyyy-mm-dd hh:mm:ss";
-            existingByIp[entry.IpAddress] = row;
+            sheet.Cell(row, 13).Value = entry.Description ?? string.Empty;
+            sheet.Cell(row, 14).Value = entry.PortDetails ?? string.Empty;
+            sheet.Cell(row, 15).Value = entry.IsPortSummary ? "Port" : "Device";
+            if (!string.IsNullOrWhiteSpace(entry.IpAddress)) existingByIp[entry.IpAddress] = row;
             if (macKey.Length == 12) existingByMac[macKey] = row;
+            if (entry.IsPortSummary && !string.IsNullOrWhiteSpace(entry.SwitchIpAddress) &&
+                !string.IsNullOrWhiteSpace(entry.InterfaceName))
+                existingPortSummaries[PhysicalPortKey(entry.SwitchIpAddress, entry.InterfaceName)] = row;
         }
         for (var row = 2; row <= Math.Max(1, sheet.LastRowUsed()?.RowNumber() ?? 1); row++)
         {
@@ -332,6 +493,9 @@ public sealed class NetworkScanService(
             sheet.Range(1, 1, Math.Max(1, sheet.LastRowUsed()?.RowNumber() ?? 1), headers.Length).SetAutoFilter();
             sheet.Columns(1, headers.Length).AdjustToContents(1, Math.Min(200, sheet.LastRowUsed()?.RowNumber() ?? 1));
             sheet.Column(10).Width = Math.Min(45, Math.Max(18, sheet.Column(10).Width));
+            sheet.Column(13).Width = Math.Min(40, Math.Max(18, sheet.Column(13).Width));
+            sheet.Column(14).Width = Math.Min(60, Math.Max(22, sheet.Column(14).Width));
+            sheet.Column(15).Width = 12;
         }
         FormatHistorySheet(history);
         var temporaryPath = path + ".tmp.xlsx";
@@ -341,14 +505,18 @@ public sealed class NetworkScanService(
     }
 
     private static string InterfaceMode(MacInventoryEntry entry, IReadOnlyCollection<DiscoveredCiscoLink> links) =>
-        IsInfrastructure(entry, links) ? "Trunk/مسیر" : entry.InterfaceName.StartsWith("Po", StringComparison.OrdinalIgnoreCase) ? "Port-channel" : "Access/Endpoint";
+        IsInfrastructure(entry, links) ? "Trunk/Path" : entry.InterfaceName.StartsWith("Po", StringComparison.OrdinalIgnoreCase) ? "Port-channel" : "Access/Endpoint";
 
     private static int CandidateScore(MacInventoryEntry entry, IReadOnlyCollection<DiscoveredCiscoLink> links) =>
         (IsInfrastructure(entry, links) ? -100 : 80) + (entry.InterfaceName.StartsWith("Po", StringComparison.OrdinalIgnoreCase) ? -60 : 20);
 
     private static bool IsInfrastructure(MacInventoryEntry entry, IReadOnlyCollection<DiscoveredCiscoLink> links) =>
-        links.Any(link => link.SourceIpAddress.Equals(entry.DeviceIpAddress, StringComparison.OrdinalIgnoreCase) &&
-                          InterfaceKey(link.SourceInterface) == InterfaceKey(entry.InterfaceName));
+        IsInfrastructurePort(entry.DeviceIpAddress, entry.InterfaceName, links);
+
+    private static bool IsInfrastructurePort(string deviceIp, string interfaceName,
+        IReadOnlyCollection<DiscoveredCiscoLink> links) =>
+        links.Any(link => link.SourceIpAddress.Equals(deviceIp, StringComparison.OrdinalIgnoreCase) &&
+                          InterfaceKey(link.SourceInterface) == InterfaceKey(interfaceName));
 
     private static string InterfaceKey(string value) => value.Trim()
         .Replace("TenGigabitEthernet", "Te", StringComparison.OrdinalIgnoreCase)
@@ -370,7 +538,8 @@ public sealed class NetworkScanService(
         var headers = new[]
         {
             "Device name", "Change time", "Event", "Changed fields", "Previous values", "IP", "MAC", "VLAN",
-            "Port type", "Port", "Cisco IP", "Cisco", "Confidence", "Evidence", "Status"
+            "Port type", "Port", "Cisco IP", "Cisco", "Confidence", "Evidence", "Status", "Port description",
+            "Port details"
         };
         for (var column = 1; column <= headers.Length; column++) history.Cell(1, column).Value = headers[column - 1];
         return history;
@@ -382,7 +551,8 @@ public sealed class NetworkScanService(
         sheet.Cell(row, 5).GetString().Trim(), sheet.Cell(row, 6).GetString().Trim(),
         sheet.Cell(row, 7).GetString().Trim(), sheet.Cell(row, 8).GetString().Trim(),
         sheet.Cell(row, 9).GetString().Trim(), sheet.Cell(row, 10).GetString().Trim(),
-        sheet.Cell(row, 11).GetString().Trim());
+        sheet.Cell(row, 11).GetString().Trim(), sheet.Cell(row, 13).GetString().Trim(),
+        sheet.Cell(row, 14).GetString().Trim());
 
     private static IReadOnlyList<string> ChangedFields(DeviceSnapshot previous, DeviceSnapshot current)
     {
@@ -398,6 +568,8 @@ public sealed class NetworkScanService(
         if (!Same(previous.Confidence, current.Confidence)) fields.Add("Confidence");
         if (!Same(previous.Evidence, current.Evidence)) fields.Add("Evidence");
         if (!Same(previous.Status, current.Status)) fields.Add("Status");
+        if (!Same(previous.Description, current.Description)) fields.Add("Port description");
+        if (!Same(previous.PortDetails, current.PortDetails)) fields.Add("Port details");
         return fields;
     }
 
@@ -424,6 +596,8 @@ public sealed class NetworkScanService(
         history.Cell(row, 13).Value = current.Confidence;
         history.Cell(row, 14).Value = current.Evidence;
         history.Cell(row, 15).Value = current.Status;
+        history.Cell(row, 16).Value = current.Description;
+        history.Cell(row, 17).Value = current.PortDetails;
     }
 
     private static string PreviousValues(DeviceSnapshot value, string changedFields)
@@ -434,7 +608,8 @@ public sealed class NetworkScanService(
             ["Device name"] = value.DeviceName, ["IP"] = value.IpAddress, ["MAC"] = value.MacAddress,
             ["VLAN"] = value.Vlan, ["Port type"] = value.PortType, ["Port"] = value.Port,
             ["Cisco IP"] = value.CiscoIp, ["Cisco"] = value.CiscoName, ["Confidence"] = value.Confidence,
-            ["Evidence"] = value.Evidence, ["Status"] = value.Status
+            ["Evidence"] = value.Evidence, ["Status"] = value.Status,
+            ["Port description"] = value.Description, ["Port details"] = value.PortDetails
         };
         var selected = fields.Where(x => changedFields.Contains(x.Key, StringComparison.OrdinalIgnoreCase))
             .Select(x => $"{x.Key}={x.Value}").ToList();
@@ -445,24 +620,27 @@ public sealed class NetworkScanService(
     private static void FormatHistorySheet(IXLWorksheet history)
     {
         var lastRow = Math.Max(1, history.LastRowUsed()?.RowNumber() ?? 1);
-        var range = history.Range(1, 1, lastRow, 15);
+        var range = history.Range(1, 1, lastRow, 17);
         range.Style.Alignment.Vertical = XLAlignmentVerticalValues.Center;
         range.Style.Border.BottomBorder = XLBorderStyleValues.Thin;
         range.Style.Border.BottomBorderColor = XLColor.LightGray;
-        var header = history.Range(1, 1, 1, 15);
+        var header = history.Range(1, 1, 1, 17);
         header.Style.Fill.BackgroundColor = XLColor.FromHtml("#1F4E78");
         header.Style.Font.FontColor = XLColor.White;
         header.Style.Font.Bold = true;
         header.Style.Alignment.Horizontal = XLAlignmentHorizontalValues.Center;
         history.SheetView.FreezeRows(1);
         range.SetAutoFilter();
-        history.Columns(1, 15).AdjustToContents(1, Math.Min(500, lastRow));
+        history.Columns(1, 17).AdjustToContents(1, Math.Min(500, lastRow));
         history.Column(5).Width = Math.Min(55, Math.Max(20, history.Column(5).Width));
         history.Column(14).Width = Math.Min(55, Math.Max(20, history.Column(14).Width));
+        history.Column(16).Width = Math.Min(40, Math.Max(18, history.Column(16).Width));
+        history.Column(17).Width = Math.Min(60, Math.Max(22, history.Column(17).Width));
     }
 
     private sealed record DeviceSnapshot(string DeviceName, string IpAddress, string MacAddress, string Vlan,
-        string PortType, string Port, string CiscoIp, string CiscoName, string Confidence, string Evidence, string Status)
+        string PortType, string Port, string CiscoIp, string CiscoName, string Confidence, string Evidence,
+        string Status, string Description, string PortDetails)
     {
         public bool IsEmpty => string.IsNullOrWhiteSpace(DeviceName) && string.IsNullOrWhiteSpace(IpAddress) &&
                                string.IsNullOrWhiteSpace(MacAddress);
@@ -489,7 +667,13 @@ public sealed class NetworkScanService(
     }
 
     private sealed record LivePortInventory(IReadOnlyCollection<MacInventoryEntry> Entries,
-        IReadOnlySet<string> ActivePorts, int FailedDeviceCount);
+        IReadOnlySet<string> ActivePorts, IReadOnlyCollection<PortInventory> Ports,
+        int FailedDeviceCount);
+    private sealed record InterfaceStatus(string InterfaceName, string Description, string Status, string Vlan,
+        string Duplex, string Speed, string MediaType, string PortDetails);
+    private sealed record PortInventory(string DeviceName, string DeviceIpAddress, string InterfaceName,
+        string Status, string Vlan, string Duplex, string Speed, string MediaType, string Description,
+        string PortDetails);
 
     private sealed record Ipv4Network(uint Network, int PrefixLength)
     {

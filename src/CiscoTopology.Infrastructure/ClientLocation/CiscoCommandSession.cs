@@ -31,6 +31,34 @@ internal sealed partial class CiscoCommandSession : IDisposable
         return StripCommandAndPrompt(ReadUntilPrompt(timeout ?? TimeSpan.FromSeconds(20)), command);
     }
 
+    public string RunConfirmed(string command, TimeSpan? timeout = null)
+    {
+        while (_shell.DataAvailable) _shell.Read();
+        _shell.WriteLine(command);
+        var first = ReadUntilConfirmOrPrompt(timeout ?? TimeSpan.FromSeconds(20));
+        if (PromptRegex().IsMatch(first)) return StripCommandAndPrompt(first, command);
+        _shell.WriteLine(string.Empty);
+        return StripCommandAndPrompt(first + ReadUntilPrompt(timeout ?? TimeSpan.FromSeconds(20)), command);
+    }
+
+    private string ReadUntilConfirmOrPrompt(TimeSpan timeout)
+    {
+        var deadline = DateTime.UtcNow + timeout;
+        var output = string.Empty;
+        while (DateTime.UtcNow < deadline)
+        {
+            if (_shell.DataAvailable)
+            {
+                output += _shell.Read();
+                var clean = StripAnsi(output);
+                if (clean.Contains("[confirm]", StringComparison.OrdinalIgnoreCase) || PromptRegex().IsMatch(clean))
+                    return clean;
+            }
+            Thread.Sleep(40);
+        }
+        throw new TimeoutException("مهلت دریافت پاسخ از Cisco CLI پایان یافت.");
+    }
+
     private void EnterPrivilegedMode(string? enablePassword)
     {
         _shell.WriteLine(string.Empty);

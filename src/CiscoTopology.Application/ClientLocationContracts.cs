@@ -20,7 +20,9 @@ public sealed record DiscoveredCiscoLink(
     string SourceIpAddress,
     string SourceInterface,
     string TargetIpAddress,
-    string? TargetInterface = null);
+    string? TargetInterface = null,
+    string? SourceAggregateInterface = null,
+    string? TargetAggregateInterface = null);
 
 public sealed record NetworkDiscoveryResult(
     IReadOnlyCollection<DiscoveredCiscoDevice> Devices,
@@ -69,7 +71,9 @@ public sealed record MacInventoryEntry(
     string InterfaceName,
     string Vlan,
     string MacAddress,
-    DateTimeOffset CapturedAt);
+    DateTimeOffset CapturedAt,
+    string? Description = null,
+    string? PortDetails = null);
 
 public sealed record MacInventoryRefreshResult(int DeviceCount, int EntryCount, int FailedDeviceCount);
 
@@ -78,6 +82,7 @@ public interface IMacInventoryRepository
     IReadOnlyCollection<MacInventoryEntry> GetAll();
     IReadOnlyCollection<MacInventoryEntry> Find(string macAddress);
     void Replace(IReadOnlyCollection<MacInventoryEntry> entries);
+    void Clear();
 }
 
 public sealed record NetworkScanCommand(
@@ -100,7 +105,10 @@ public sealed record NetworkScanEntry(
     string ConfidenceLevel,
     string Evidence,
     string Status,
-    DateTimeOffset ScannedAt);
+    DateTimeOffset ScannedAt,
+    string? Description = null,
+    string? PortDetails = null,
+    bool IsPortSummary = false);
 
 public sealed record NetworkScanResult(
     IReadOnlyCollection<NetworkScanEntry> Entries,
@@ -112,6 +120,34 @@ public interface INetworkScanService
     Task<NetworkScanResult> ScanAsync(
         NetworkScanCommand command,
         IProgress<ClientLocationProgress>? progress = null,
+        CancellationToken cancellationToken = default);
+    void ClearStoredData();
+}
+
+public sealed record PortManagementRequest(string SwitchIpAddress, string SwitchName, string InterfaceName,
+    int SshPort, SshCredential Credential, bool IsKnownUplink = false);
+
+public sealed record PortSnapshot(string SwitchIpAddress, string SwitchName, string InterfaceName,
+    string Hostname, string ModelAndIos, string Manufacturer, string InterfaceStatus, string RunningConfig,
+    string Switchport, string MacTable, string Cdp, string Lldp, string PowerInline, string CounterErrors,
+    string SpanningTree, string PortSecurity, string Logs, string EtherChannel, int ConnectedMacCount,
+    bool SupportsSwitchport, bool SupportsPoe, bool SupportsCableDiagnostics, bool IsTrunk,
+    bool IsEtherChannelMember, bool IsManagementSensitive);
+
+public sealed record PortApplyRequest(PortManagementRequest Port, IReadOnlyCollection<string> Commands,
+    bool SaveConfiguration = false);
+
+public sealed record PortApplyResult(bool Succeeded, IReadOnlyCollection<string> ExecutedCommands,
+    string Output, PortSnapshot VerifiedSnapshot);
+
+public interface IPortManagementService
+{
+    Task<PortSnapshot> LoadAsync(PortManagementRequest request, CancellationToken cancellationToken = default);
+    Task<PortApplyResult> ApplyAsync(PortApplyRequest request, CancellationToken cancellationToken = default);
+    Task<string> RunDiagnosticAsync(PortManagementRequest request, string diagnostic,
+        CancellationToken cancellationToken = default);
+    Task SaveConfigurationAsync(PortManagementRequest request, CancellationToken cancellationToken = default);
+    Task<string> ExecuteCliAsync(PortManagementRequest request, IReadOnlyCollection<string> commands,
         CancellationToken cancellationToken = default);
 }
 

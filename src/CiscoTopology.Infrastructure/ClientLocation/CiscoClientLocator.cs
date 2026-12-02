@@ -236,6 +236,8 @@ public sealed class CiscoClientLocator(
         var queued = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { command.SeedIpAddress };
         var devices = new List<DiscoveredCiscoDevice>();
         var links = new List<DiscoveredCiscoLink>();
+        var etherChannels = new Dictionary<string, IReadOnlyCollection<CiscoOutputParser.EtherChannelBundle>>(
+            StringComparer.OrdinalIgnoreCase);
         queue.Enqueue(command.SeedIpAddress);
 
         while (queue.Count > 0 && devices.Count < maxDevices)
@@ -252,6 +254,8 @@ public sealed class CiscoClientLocator(
                 var details = CiscoOutputParser.ParseDeviceDetails(
                     session.Run("show version", TimeSpan.FromSeconds(35)));
                 devices.Add(new(hostname, deviceIp, true, "قابل دسترسی", null, details));
+                etherChannels[deviceIp] = CiscoOutputParser.ParseEtherChannelSummary(
+                    TryRun(session, "show etherchannel summary"));
 
                 foreach (var neighbor in CiscoOutputParser.ParseCdpNeighbors(
                              session.Run("show cdp neighbors detail", TimeSpan.FromSeconds(35))))
@@ -269,7 +273,49 @@ public sealed class CiscoClientLocator(
         }
 
         Report(progress, $"کشف شبکه تمام شد؛ {devices.Count} دستگاه بررسی شد.", devices.Count, devices.Count);
-        return new(devices, links.Distinct().ToList());
+        return new(devices, ResolveLinkInterfaces(ApplyEtherChannels(links, etherChannels)));
+    }
+
+    private static IReadOnlyCollection<DiscoveredCiscoLink> ApplyEtherChannels(
+        IReadOnlyCollection<DiscoveredCiscoLink> links,
+        IReadOnlyDictionary<string, IReadOnlyCollection<CiscoOutputParser.EtherChannelBundle>> channels)
+    {
+        return links.Select(link => link with
+        {
+            SourceAggregateInterface = DescribeAggregate(link.SourceIpAddress, link.SourceInterface, channels)
+        }).ToList();
+    }
+
+    private static string? DescribeAggregate(string deviceIp, string interfaceName,
+        IReadOnlyDictionary<string, IReadOnlyCollection<CiscoOutputParser.EtherChannelBundle>> channels)
+    {
+        if (!channels.TryGetValue(deviceIp, out var bundles)) return null;
+        var key = InterfaceKey(interfaceName);
+        var bundle = bundles.FirstOrDefault(candidate =>
+            InterfaceKey(candidate.Name) == key || candidate.Members.Any(member => InterfaceKey(member) == key));
+        return bundle is null
+            ? null
+            : $"{bundle.Name} [{string.Join(", ", bundle.Members)}]";
+    }
+
+    private static IReadOnlyCollection<DiscoveredCiscoLink> ResolveLinkInterfaces(
+        IReadOnlyCollection<DiscoveredCiscoLink> links)
+    {
+        return links.Select(link =>
+        {
+            var reverse = links.FirstOrDefault(candidate =>
+                candidate.SourceIpAddress.Equals(link.TargetIpAddress, StringComparison.OrdinalIgnoreCase) &&
+                candidate.TargetIpAddress.Equals(link.SourceIpAddress, StringComparison.OrdinalIgnoreCase));
+            return reverse is null
+                ? link
+                : link with
+                {
+                    TargetInterface = string.IsNullOrWhiteSpace(link.TargetInterface) || link.TargetInterface == "?"
+                        ? reverse.SourceInterface
+                        : link.TargetInterface,
+                    TargetAggregateInterface = link.TargetAggregateInterface ?? reverse.SourceAggregateInterface
+                };
+        }).Distinct().ToList();
     }
 
     private IReadOnlyCollection<string> DiscoverDevices(

@@ -101,12 +101,50 @@ internal static partial class CiscoOutputParser
         {
             var ip = Match(block, @"(?mi)(?:IP address|IPv4 Address):\s*(\d{1,3}(?:\.\d{1,3}){3})");
             var localInterface = Match(block, @"(?mi)^Interface:\s*([^,]+)");
-            var remoteInterface = Match(block, @"(?mi)^Port ID \(outgoing port\):\s*(.+)$")?.Trim();
+            var remoteInterface =
+                Match(block, @"(?mi)^Port\s+ID\s*(?:\(outgoing\s+port\))?\s*:\s*(\S.*)$")?.Trim() ??
+                Match(block, @"(?mi)^(?:Remote|Neighbor)\s+(?:Port|Interface)(?:\s+ID)?\s*:\s*(\S.*)$")?.Trim();
             if (ip is not null && localInterface is not null && IPAddress.TryParse(ip, out _))
                 result.Add(new(ip, localInterface.Trim(), remoteInterface));
         }
         return result;
     }
+
+    public static IReadOnlyCollection<EtherChannelBundle> ParseEtherChannelSummary(string output)
+    {
+        var result = new List<EtherChannelBundle>();
+        string? currentName = null;
+        var members = new List<string>();
+        foreach (var line in output.Replace("\r", string.Empty).Split('\n'))
+        {
+            var header = Regex.Match(line,
+                @"^\s*\d+\s+(Po\d+)\([^)]+\)\s+(?:\S+|-)\s*(.*)$",
+                RegexOptions.IgnoreCase);
+            if (header.Success)
+            {
+                AddCurrent();
+                currentName = header.Groups[1].Value;
+                members.AddRange(ParseEtherChannelMembers(header.Groups[2].Value));
+                continue;
+            }
+
+            if (currentName is not null)
+                members.AddRange(ParseEtherChannelMembers(line));
+        }
+        AddCurrent();
+        return result;
+
+        void AddCurrent()
+        {
+            if (currentName is not null && members.Count > 0)
+                result.Add(new(currentName, members.Distinct(StringComparer.OrdinalIgnoreCase).ToList()));
+            members.Clear();
+        }
+    }
+
+    private static IEnumerable<string> ParseEtherChannelMembers(string value) =>
+        Regex.Matches(value, @"\b([A-Za-z]+\d+(?:/\d+)+)\([A-Za-z]+\)", RegexOptions.IgnoreCase)
+            .Select(match => match.Groups[1].Value);
 
     public static IReadOnlyCollection<IpMacBinding> ParseIpMacBindings(string output)
     {
@@ -141,6 +179,7 @@ internal static partial class CiscoOutputParser
     internal sealed record MacTableEntry(string Vlan, string InterfaceName);
     internal sealed record FullMacTableEntry(string Vlan, string InterfaceName, string MacAddress);
     internal sealed record CdpNeighbor(string IpAddress, string LocalInterface, string? RemoteInterface);
+    internal sealed record EtherChannelBundle(string Name, IReadOnlyCollection<string> Members);
     internal sealed record IpMacBinding(string IpAddress, string MacAddress);
 
     [GeneratedRegex("[^0-9A-Fa-f]")]

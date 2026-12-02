@@ -173,7 +173,7 @@ public sealed class ClientSearchForm : Form
                     result.Evidence.Contains("زیرساختی", StringComparison.OrdinalIgnoreCase)
                         ? LocalizationManager.B("مسیر بین تجهیزات", "Inter-switch path")
                         : LocalizationManager.B("کاندید تأییدنشده", "Unverified candidate"),
-                    TranslateConfidence(result.ConfidenceLevel), result.Evidence);
+                    TranslateConfidence(result.ConfidenceLevel), LocalizationManager.T(result.Evidence));
                 if (result.IsLikelyAttachment)
                 {
                     _resultsGrid.Rows[rowIndex].DefaultCellStyle.BackColor = Color.LightGreen;
@@ -235,21 +235,23 @@ public sealed class ClientSearchForm : Form
 
     private Progress<ClientLocationProgress> CreateProgress() => new(update =>
     {
-        _statusLabel.Text = update.Message;
-        _operationLog.Items.Add($"{DateTime.Now:HH:mm:ss}  {update.Message}");
+        var rawMessage = update.Message;
+        var localizedMessage = LocalizationManager.T(rawMessage);
+        _statusLabel.Text = localizedMessage;
+        _operationLog.Items.Add($"{DateTime.Now:HH:mm:ss}  {localizedMessage}");
         _diagnosticLines.Add($"[{DateTimeOffset.Now:O}] {update.DiagnosticDetail ?? update.Message}");
         _operationLog.TopIndex = Math.Max(0, _operationLog.Items.Count - 1);
         var marker = "MAC مبنا: ";
-        var position = update.Message.IndexOf(marker, StringComparison.Ordinal);
+        var position = rawMessage.IndexOf(marker, StringComparison.Ordinal);
         if (position >= 0)
         {
-            var mac = update.Message[(position + marker.Length)..].Split('؛')[0];
-            _resolvedMacLabel.Text = $"MAC مبنا: {mac}";
+            var mac = rawMessage[(position + marker.Length)..].Split('؛')[0];
+            _resolvedMacLabel.Text = LocalizationManager.B($"MAC مبنا: {mac}", $"Reference MAC: {mac}");
         }
-        else if (update.Message.Contains(" به MAC ", StringComparison.Ordinal))
+        else if (rawMessage.Contains(" به MAC ", StringComparison.Ordinal))
         {
-            var mac = update.Message.Split(" به MAC ")[1].Split(' ')[0];
-            _resolvedMacLabel.Text = $"MAC مبنا: {mac}";
+            var mac = rawMessage.Split(" به MAC ")[1].Split(' ')[0];
+            _resolvedMacLabel.Text = LocalizationManager.B($"MAC مبنا: {mac}", $"Reference MAC: {mac}");
         }
     });
 

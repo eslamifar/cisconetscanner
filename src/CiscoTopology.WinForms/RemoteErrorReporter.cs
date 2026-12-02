@@ -1,4 +1,5 @@
 using System.Reflection;
+using System.Net.Http.Json;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
@@ -10,23 +11,90 @@ namespace CiscoTopology.WinForms;
 public static partial class RemoteErrorReporter
 {
     private const string Endpoint = "https://api.eslamifar.com/api/v1/error-reports/batch";
+    private const string EnrollmentEndpoint = "https://api.eslamifar.com/api/v1/clients/auto-enroll";
     private static readonly string RootDirectory = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "CiscoTopology", "ErrorReports");
     private static readonly string PendingDirectory = Path.Combine(RootDirectory, "Pending");
     private static readonly string SettingsPath = Path.Combine(RootDirectory, "settings.json");
-    private static readonly string SharedCredentialPath = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
-        "SophosSecurityAssistant", "ErrorReports", "settings.json");
+    private static readonly string CredentialPath = Path.Combine(RootDirectory, "credentials.json");
+    private static readonly string InstallationIdPath = Path.Combine(RootDirectory, "installation-id.txt");
     private static readonly SemaphoreSlim UploadLock = new(1, 1);
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web) { WriteIndented = true };
 
     public static bool IsEnabled => LoadSettings().Enabled;
+    public static bool HasCredentials => LoadCredentials(CredentialPath, DataProtectionScope.CurrentUser) is not null;
+
+    public static void SaveCredentials(string clientId, string clientSecret)
+    {
+        clientId = clientId.Trim();
+        clientSecret = clientSecret.Trim();
+        if (clientId.Length == 0 || clientSecret.Length == 0)
+            throw new ArgumentException("Client ID and client secret are required.");
+        Directory.CreateDirectory(RootDirectory);
+        var clear = Encoding.UTF8.GetBytes(clientSecret);
+        try
+        {
+            var encrypted = ProtectedData.Protect(clear, null, DataProtectionScope.CurrentUser);
+            try
+            {
+                File.WriteAllText(CredentialPath, JsonSerializer.Serialize(new
+                {
+                    ClientId = clientId,
+                    EncryptedClientSecret = Convert.ToBase64String(encrypted)
+                }, JsonOptions));
+            }
+            finally { CryptographicOperations.ZeroMemory(encrypted); }
+        }
+        finally { CryptographicOperations.ZeroMemory(clear); }
+        ApplicationLog.Write("INFO", "RemoteErrorReporter", "Receiver credentials were saved using Windows DPAPI.");
+    }
 
     public static void SetEnabled(bool enabled)
     {
         Directory.CreateDirectory(RootDirectory);
         File.WriteAllText(SettingsPath, JsonSerializer.Serialize(new ReporterSettings(enabled), JsonOptions));
         ApplicationLog.Write("INFO", "RemoteErrorReporter", $"Privacy-protected error reporting enabled={enabled}.");
+    }
+
+    public static async Task<bool> EnsureEnrollmentAsync()
+    {
+        if (HasCredentials) return true;
+        try
+        {
+            Directory.CreateDirectory(RootDirectory);
+            string installationId;
+            if (File.Exists(InstallationIdPath) && Guid.TryParse(File.ReadAllText(InstallationIdPath).Trim(), out var saved))
+                installationId = saved.ToString("D");
+            else
+            {
+                installationId = Guid.NewGuid().ToString("D");
+                File.WriteAllText(InstallationIdPath, installationId);
+            }
+            using var client = new HttpClient { Timeout = TimeSpan.FromSeconds(20) };
+            using var response = await client.PostAsJsonAsync(EnrollmentEndpoint, new
+            {
+                applicationName = "Cisco Network Scanner",
+                installationId
+            });
+            if (!response.IsSuccessStatusCode)
+            {
+                ApplicationLog.Write("WARNING", "RemoteErrorReporter",
+                    $"Automatic enrollment failed with HTTP {(int)response.StatusCode}.");
+                return false;
+            }
+            using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+            var clientId = json.RootElement.GetProperty("clientId").GetString();
+            var clientSecret = json.RootElement.GetProperty("clientSecret").GetString();
+            if (string.IsNullOrWhiteSpace(clientId) || string.IsNullOrWhiteSpace(clientSecret)) return false;
+            SaveCredentials(clientId, clientSecret);
+            SetEnabled(true);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            ApplicationLog.Write("WARNING", "RemoteErrorReporter", "Automatic enrollment failed.", ex);
+            return false;
+        }
     }
 
     public static void Capture(Exception? exception, string component, string severity)
@@ -46,8 +114,32 @@ public static partial class RemoteErrorReporter
     public static async Task<bool> RegisterApplicationAsync()
     {
         if (!IsEnabled) return false;
-        Queue(CreateReport(null, "ApplicationRegistration", "Error"));
-        return await UploadPendingAsync();
+        var credentials = LoadCredentials(CredentialPath, DataProtectionScope.CurrentUser);
+        if (credentials is null) return false;
+        try
+        {
+            var body = JsonSerializer.SerializeToUtf8Bytes(new
+            {
+                schemaVersion = 1,
+                reports = Array.Empty<object>()
+            }, JsonOptions);
+            using var request = CreateSignedRequest(credentials, body);
+            using var client = new HttpClient { Timeout = TimeSpan.FromSeconds(20) };
+            using var response = await client.SendAsync(request);
+            // A correctly authenticated empty batch reaches validation and is rejected as BadRequest.
+            var authenticated = response.IsSuccessStatusCode ||
+                                response.StatusCode == System.Net.HttpStatusCode.BadRequest ||
+                                response.StatusCode == System.Net.HttpStatusCode.Conflict;
+            ApplicationLog.Write(authenticated ? "INFO" : "WARNING", "RemoteErrorReporter",
+                authenticated ? "Receiver authentication test succeeded." :
+                $"Receiver authentication test failed with HTTP {(int)response.StatusCode}.");
+            return authenticated;
+        }
+        catch (Exception ex)
+        {
+            ApplicationLog.Write("WARNING", "RemoteErrorReporter", "Receiver authentication test failed.", ex);
+            return false;
+        }
     }
 
     public static void RequestUpload() => _ = Task.Run(async () => await UploadPendingAsync());
@@ -58,7 +150,7 @@ public static partial class RemoteErrorReporter
         await UploadLock.WaitAsync();
         try
         {
-            var credentials = LoadSharedCredentials();
+            var credentials = LoadCredentials(CredentialPath, DataProtectionScope.CurrentUser);
             if (credentials is null)
             {
                 ApplicationLog.Write("WARNING", "RemoteErrorReporter",
@@ -112,17 +204,17 @@ public static partial class RemoteErrorReporter
         return request;
     }
 
-    private static ReceiverCredentials? LoadSharedCredentials()
+    private static ReceiverCredentials? LoadCredentials(string path, DataProtectionScope scope)
     {
         try
         {
-            if (!File.Exists(SharedCredentialPath)) return null;
-            using var json = JsonDocument.Parse(File.ReadAllText(SharedCredentialPath));
+            if (!File.Exists(path)) return null;
+            using var json = JsonDocument.Parse(File.ReadAllText(path));
             var root = json.RootElement;
             var clientId = root.GetProperty("ClientId").GetString();
             var encrypted = root.GetProperty("EncryptedClientSecret").GetString();
             if (string.IsNullOrWhiteSpace(clientId) || string.IsNullOrWhiteSpace(encrypted)) return null;
-            var clear = ProtectedData.Unprotect(Convert.FromBase64String(encrypted), null, DataProtectionScope.LocalMachine);
+            var clear = ProtectedData.Unprotect(Convert.FromBase64String(encrypted), null, scope);
             try { return new(clientId, Encoding.UTF8.GetString(clear)); }
             finally { CryptographicOperations.ZeroMemory(clear); }
         }

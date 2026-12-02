@@ -2,6 +2,38 @@
 
 This file summarizes the important user-visible changes in Cisco Network Scanner releases.
 
+## 1.0.4 - 2026-12-02
+
+### Added
+
+- A guarded port-management window for reviewing and changing administrative state, descriptions, access/trunk
+  mode, access/voice/native/allowed VLANs, PoE, PortFast, and BPDU Guard settings.
+- Port restart, PoE restart, rollback, startup-configuration save, change preview, and post-change verification.
+- Port diagnostics for interface details, connected devices, cable TDR, error counters, port logs, and security state.
+- A direct CLI console for explicitly running commands against the selected switch port.
+- Protection that blocks disruptive operations on management-sensitive ports and warns before changes to uplink,
+  trunk, or EtherChannel ports.
+- Secure configuration and connection testing for the optional remote error-reporting service.
+- Switch-port summary records for ports where no client device was identified during a network scan.
+
+### Changed
+
+- Topology discovery now resolves both ends of CDP links more reliably and associates physical members with their
+  EtherChannel interface.
+- The topology map uses a clearer inner/outer layout, reduces overlapping port labels, and allows devices to be
+  repositioned manually.
+- MAC inventory, network-scan results, and Excel reports now include port descriptions and operational details.
+- The Excel History sheet records changes to port descriptions and details.
+- Stored network-scan data can be cleared from the application.
+- Search progress, evidence, reference-MAC information, port details, and disconnected states are localized more
+  consistently in Persian and English.
+
+### Fixed
+
+- Remote-port detection for additional Cisco CDP output formats.
+- Missing reverse-side port information and incomplete Port-channel labels in topology links.
+- Untranslated client-search progress and evidence text after changing the interface language.
+
 ## 1.0.3 - 2026-12-01
 
 ### Added

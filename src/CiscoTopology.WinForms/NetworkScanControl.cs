@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using CiscoTopology.Application;
 
 namespace CiscoTopology.WinForms;
@@ -7,6 +8,7 @@ namespace CiscoTopology.WinForms;
 public sealed class NetworkScanControl : UserControl
 {
     private readonly INetworkScanService _scanService;
+    private readonly IPortManagementService _portManagementService;
     private readonly ConnectionOptions _connection;
     private readonly TextBox _cidrTextBox = new() { Text = "192.168.1.0/24", PlaceholderText = "برای مثال 192.168.0.0/22, 192.168.100.0/24", RightToLeft = RightToLeft.No, Dock = DockStyle.Fill };
     private readonly TextBox _domainTextBox = new() { Text = "domain.local", PlaceholderText = "domain.local (اختیاری)", RightToLeft = RightToLeft.No, Width = 150 };
@@ -14,6 +16,7 @@ public sealed class NetworkScanControl : UserControl
     private readonly Button _cancelButton = new() { Text = "لغو", AutoSize = true, Height = 32, Enabled = false };
     private readonly Button _openButton = new() { Text = "باز کردن فایل", AutoSize = true, Height = 32, Enabled = false };
     private readonly Button _saveButton = new() { Text = "ذخیره نسخه", AutoSize = true, Height = 32, Enabled = false };
+    private readonly Button _clearContentButton = new() { AutoSize = true, Height = 32 };
     private readonly Label _statusLabel = new() { Text = "CIDR شبکه را وارد کنید.", AutoSize = true, ForeColor = Color.DimGray };
     private readonly TextBox _filterTextBox = new()
     {
@@ -27,6 +30,7 @@ public sealed class NetworkScanControl : UserControl
     {
         DropDownStyle = ComboBoxStyle.DropDownList, Width = 220, Margin = new Padding(5)
     };
+    private readonly Label _portEditHint = new() { AutoSize = true, ForeColor = Color.DimGray, Padding = new Padding(8, 6, 0, 0) };
     private readonly CheckBox _autoRefreshCheckBox = new() { Text = "بروزرسانی خودکار", AutoSize = true };
     private readonly NumericUpDown _refreshIntervalInput = new()
     {
@@ -45,9 +49,11 @@ public sealed class NetworkScanControl : UserControl
     private bool _isScanning;
     private bool _restoringSettings;
 
-    public NetworkScanControl(INetworkScanService scanService, ConnectionOptions connection)
+    public NetworkScanControl(INetworkScanService scanService, IPortManagementService portManagementService,
+        ConnectionOptions connection)
     {
         _scanService = scanService;
+        _portManagementService = portManagementService;
         _connection = connection;
         Dock = DockStyle.Fill;
         RightToLeft = RightToLeft.Yes;
@@ -65,6 +71,7 @@ public sealed class NetworkScanControl : UserControl
         _cancelButton.Click += (_, _) => _cancellation?.Cancel();
         _openButton.Click += (_, _) => OpenWorkbook();
         _saveButton.Click += (_, _) => SaveWorkbookCopy();
+        _clearContentButton.Click += (_, _) => ClearContent();
         _filterTextBox.TextChanged += (_, _) => ApplyTableFilter();
         _clearFilterButton.Click += (_, _) => _filterTextBox.Clear();
         _ciscoFilterCombo.SelectedIndexChanged += (_, _) => ApplyTableFilter();
@@ -72,6 +79,7 @@ public sealed class NetworkScanControl : UserControl
         _refreshIntervalInput.ValueChanged += RefreshScheduleChanged;
         _refreshUnitCombo.SelectedIndexChanged += RefreshScheduleChanged;
         _autoRefreshTimer.Tick += async (_, _) => await AutoRefreshTimerTickAsync();
+        _grid.CellDoubleClick += GridCellDoubleClick;
         _autoRefreshTimer.Start();
         LocalizationManager.LanguageChanged += LanguageChanged;
     }
@@ -83,6 +91,7 @@ public sealed class NetworkScanControl : UserControl
 
     private void BuildLayout()
     {
+        _clearContentButton.Text = LocalizationManager.B("پاک‌سازی اطلاعات", "Clear content");
         var root = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(12), ColumnCount = 1, RowCount = 5 };
         root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
@@ -104,7 +113,7 @@ public sealed class NetworkScanControl : UserControl
         var controls = new Control[]
         {
             new Label { Text = "دامنه:", AutoSize = true }, _domainTextBox,
-            _scanButton, _cancelButton, _openButton, _saveButton,
+            _scanButton, _cancelButton, _openButton, _saveButton, _clearContentButton,
             _autoRefreshCheckBox, new Label { Text = "هر", AutoSize = true },
             _refreshIntervalInput, _refreshUnitCombo
         };
@@ -133,6 +142,14 @@ public sealed class NetworkScanControl : UserControl
             Text = "سیسکو:", AutoSize = true, Anchor = AnchorStyles.None, Padding = new Padding(0, 6, 0, 0)
         });
         filterPanel.Controls.Add(_ciscoFilterCombo);
+        _portEditHint.Text = LocalizationManager.B("برای مدیریت پورت روی ردیف دوبار کلیک کنید.",
+            "Double-click a port row to manage it.");
+        filterPanel.Controls.Add(_portEditHint);
+        foreach (Control control in filterPanel.Controls)
+        {
+            control.Anchor = AnchorStyles.None;
+            if (control is Label label) label.Padding = new Padding(0);
+        }
         root.Controls.Add(filterPanel);
         root.Controls.Add(_grid);
         Controls.Add(root);
@@ -150,8 +167,10 @@ public sealed class NetworkScanControl : UserControl
         _grid.ColumnHeadersHeightSizeMode = DataGridViewColumnHeadersHeightSizeMode.DisableResizing;
         _grid.ColumnHeadersDefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleCenter;
         _grid.DefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleCenter;
-        foreach (var header in new[] { "نام دستگاه", "IP", "MAC", "VLAN", "نوع پورت", "پورت", "IP سیسکو", "سیسکو", "اطمینان", "وضعیت" })
+        _grid.DefaultCellStyle.WrapMode = DataGridViewTriState.False;
+        foreach (var header in new[] { "نام دستگاه", "IP", "MAC", "VLAN", "نوع پورت", "پورت", "IP سیسکو", "سیسکو", "اطمینان", "وضعیت", "توضیحات پورت", "جزئیات پورت" })
             _grid.Columns.Add(header, header);
+        _grid.SortCompare += GridSortCompare;
         RefreshCiscoFilterOptions();
     }
 
@@ -181,18 +200,34 @@ public sealed class NetworkScanControl : UserControl
                 cidr, string.IsNullOrWhiteSpace(_domainTextBox.Text) ? null : _domainTextBox.Text.Trim(),
                 _connection.SshPort, _connection.Credential, _connection.AccessibleIpAddresses, _connection.Links),
                 progress, _cancellation.Token);
-            foreach (var item in result.Entries)
-                _grid.Rows.Add(item.DeviceName, item.IpAddress, item.MacAddress, item.Vlan, item.InterfaceMode,
+            var devicePortKeys = result.Entries.Where(x => !x.IsPortSummary && !string.IsNullOrWhiteSpace(x.SwitchIpAddress) &&
+                                                           !string.IsNullOrWhiteSpace(x.InterfaceName))
+                .Select(x => $"{x.SwitchIpAddress}|{InterfaceKey(x.InterfaceName!)}")
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var visibleEntries = result.Entries.Where(x => !x.IsPortSummary ||
+                !devicePortKeys.Contains($"{x.SwitchIpAddress}|{InterfaceKey(x.InterfaceName ?? string.Empty)}")).ToList();
+            foreach (var item in visibleEntries)
+            {
+                var rowIndex = _grid.Rows.Add(item.DeviceName, item.IpAddress, item.MacAddress, item.Vlan,
+                    TranslateValue(item.InterfaceMode ?? string.Empty),
                     item.InterfaceName, item.SwitchIpAddress, item.SwitchName,
-                    TranslateValue(item.ConfidenceLevel), TranslateValue(item.Status));
+                    TranslateValue(item.ConfidenceLevel), TranslateValue(item.Status), item.Description,
+                    item.PortDetails);
+                if (item.Status is "قطع" or "Disconnected")
+                {
+                    _grid.Rows[rowIndex].DefaultCellStyle.BackColor = Color.FromArgb(238, 238, 238);
+                    _grid.Rows[rowIndex].DefaultCellStyle.ForeColor = Color.DimGray;
+                }
+                _grid.Rows[rowIndex].Tag = item;
+            }
             RefreshCiscoFilterOptions();
             ApplyTableFilter();
             _workbookPath = result.WorkbookPath;
             _openButton.Enabled = true;
             _saveButton.Enabled = true;
             _statusLabel.Text = LocalizationManager.Current.Code == "fa"
-                ? $"{result.Entries.Count} دستگاه ثبت شد. فایل Excel به‌روزرسانی شد."
-                : $"{result.Entries.Count} devices were saved and the Excel workbook was updated.";
+                ? $"{visibleEntries.Count} ردیف نمایش داده شد. فایل Excel به‌روزرسانی شد."
+                : $"{visibleEntries.Count} rows are displayed and the Excel workbook was updated.";
             ApplicationLog.Write("INFO", "NetworkScan",
                 $"Network scan completed. Entries={result.Entries.Count}; Workbook={result.WorkbookPath}");
         }
@@ -204,6 +239,7 @@ public sealed class NetworkScanControl : UserControl
         catch (Exception ex)
         {
             ApplicationLog.Write("ERROR", "NetworkScan", "Network scan failed.", ex);
+            RemoteErrorReporter.Capture(ex, "NetworkScan", "Error");
             _statusLabel.Text = LocalizationManager.B("اسکن شبکه ناموفق بود.", "Network scan failed.");
             MessageBox.Show(LocalizationManager.T(ex.Message), LocalizationManager.B("خطا در اسکن", "Scan error"), MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
@@ -278,6 +314,21 @@ public sealed class NetworkScanControl : UserControl
         if (dialog.ShowDialog(this) == DialogResult.OK) File.Copy(_workbookPath, dialog.FileName, true);
     }
 
+    private void ClearContent()
+    {
+        if (MessageBox.Show(this, LocalizationManager.B("جدول، پایگاه MAC و فایل Excel پاک شوند؟ اسکن بعدی همه اطلاعات را از ابتدا می‌سازد.",
+                "Clear the table, MAC cache and Excel file? The next scan rebuilds everything from scratch."),
+                LocalizationManager.B("پاک‌سازی کامل", "Clear content"), MessageBoxButtons.YesNo,
+                MessageBoxIcon.Warning) != DialogResult.Yes) return;
+        _scanService.ClearStoredData();
+        _grid.Rows.Clear();
+        if (!string.IsNullOrWhiteSpace(_workbookPath) && File.Exists(_workbookPath)) File.Delete(_workbookPath);
+        _openButton.Enabled = _saveButton.Enabled = false;
+        RefreshCiscoFilterOptions();
+        _statusLabel.Text = LocalizationManager.B("اطلاعات قبلی پاک شد؛ برای ساخت مجدد اسکن را اجرا کنید.",
+            "Previous data was cleared. Run a scan to rebuild it.");
+    }
+
     private void RestoreSettings()
     {
         try
@@ -346,8 +397,57 @@ public sealed class NetworkScanControl : UserControl
 
     private void LanguageChanged(object? sender, EventArgs e)
     {
+        _clearContentButton.Text = LocalizationManager.B("پاک‌سازی اطلاعات", "Clear content");
         RefreshUnitItems();
+        _portEditHint.Text = LocalizationManager.B("برای مدیریت پورت روی ردیف دوبار کلیک کنید.",
+            "Double-click a port row to manage it.");
+        foreach (DataGridViewRow row in _grid.Rows)
+            row.Cells[4].Value = TranslateValue(row.Cells[4].Value?.ToString() ?? string.Empty);
         RefreshCiscoFilterOptions();
+    }
+
+    private static void GridSortCompare(object? sender, DataGridViewSortCompareEventArgs e)
+    {
+        if (e.Column.Index != 5) return;
+        e.SortResult = NaturalCompare(e.CellValue1?.ToString(), e.CellValue2?.ToString());
+        e.Handled = true;
+    }
+
+    private void GridCellDoubleClick(object? sender, DataGridViewCellEventArgs e)
+    {
+        if (e.RowIndex < 0 || _isScanning || _grid.Rows[e.RowIndex].Tag is not NetworkScanEntry entry ||
+            string.IsNullOrWhiteSpace(entry.SwitchIpAddress) || string.IsNullOrWhiteSpace(entry.InterfaceName)) return;
+        var knownUplink = _connection.Links.Any(link =>
+            link.SourceIpAddress.Equals(entry.SwitchIpAddress, StringComparison.OrdinalIgnoreCase) &&
+            InterfaceKey(link.SourceInterface) == InterfaceKey(entry.InterfaceName));
+        var request = new PortManagementRequest(entry.SwitchIpAddress!, entry.SwitchName ?? entry.SwitchIpAddress!,
+            entry.InterfaceName!, _connection.SshPort, _connection.Credential, knownUplink);
+        using var dialog = new PortManagementForm(_portManagementService, request);
+        dialog.ShowDialog(this);
+    }
+
+    private static string InterfaceKey(string value) => value.Trim()
+        .Replace("TenGigabitEthernet", "Te", StringComparison.OrdinalIgnoreCase)
+        .Replace("GigabitEthernet", "Gi", StringComparison.OrdinalIgnoreCase)
+        .Replace("FastEthernet", "Fa", StringComparison.OrdinalIgnoreCase)
+        .Replace("Port-channel", "Po", StringComparison.OrdinalIgnoreCase).ToLowerInvariant();
+
+    private static int NaturalCompare(string? left, string? right)
+    {
+        var leftParts = Regex.Split(left ?? string.Empty, @"(\d+)");
+        var rightParts = Regex.Split(right ?? string.Empty, @"(\d+)");
+        for (var index = 0; index < Math.Min(leftParts.Length, rightParts.Length); index++)
+        {
+            int comparison;
+            if (long.TryParse(leftParts[index], out var leftNumber) &&
+                long.TryParse(rightParts[index], out var rightNumber))
+                comparison = leftNumber.CompareTo(rightNumber);
+            else
+                comparison = string.Compare(leftParts[index], rightParts[index],
+                    StringComparison.OrdinalIgnoreCase);
+            if (comparison != 0) return comparison;
+        }
+        return leftParts.Length.CompareTo(rightParts.Length);
     }
 
     private void RefreshUnitItems()
@@ -369,6 +469,7 @@ public sealed class NetworkScanControl : UserControl
         "پایین" or "Low" => LocalizationManager.B("پایین", "Low"),
         "فعال" or "Active" => LocalizationManager.B("فعال", "Active"),
         "غیرفعال" or "Inactive" => LocalizationManager.B("غیرفعال", "Inactive"),
+        "قطع" or "Disconnected" => LocalizationManager.B("قطع", "Disconnected"),
         "نامشخص" or "Unknown" => LocalizationManager.B("نامشخص", "Unknown"),
         "Trunk/مسیر" or "Trunk/Path" => LocalizationManager.B("Trunk/مسیر", "Trunk/Path"),
         "فعال روی پورت" or "Active on port" => LocalizationManager.B("فعال روی پورت", "Active on port"),

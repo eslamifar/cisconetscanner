@@ -12,6 +12,7 @@ public static class DependencyInjection
         services.AddSingleton<IClientLocationCache, FileClientLocationCache>();
         services.AddSingleton<IMacInventoryRepository, FileMacInventoryRepository>();
         services.AddSingleton<INetworkScanService, NetworkScanService>();
+        services.AddSingleton<IPortManagementService, PortManagementService>();
         services.AddSingleton<IClientLocator, CiscoClientLocator>();
         return services;
     }

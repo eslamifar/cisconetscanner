@@ -37,12 +37,18 @@ public sealed class ConnectionForm : Form
     {
         Text = "ارسال خودکار گزارش خطای محافظت‌شده", AutoSize = true, Anchor = AnchorStyles.None
     };
+    private readonly Button _configureErrorReportingButton = new()
+    {
+        Text = "تنظیم اتصال گزارش خطا", AutoSize = true, MinimumSize = new Size(180, 36),
+        Anchor = AnchorStyles.None
+    };
     private readonly Label _remoteErrorReportingStatusLabel = new()
     {
         AutoSize = true, ForeColor = Color.DimGray, Anchor = AnchorStyles.None
     };
     private readonly IClientLocator _clientLocator;
     private readonly INetworkScanService _networkScanService;
+    private readonly IPortManagementService _portManagementService;
     private readonly IDeviceCredentialStore _credentialStore;
     private readonly IConnectionProfileStore _connectionProfileStore;
     private readonly TextBox _ipAddressTextBox = new() { PlaceholderText = "برای مثال 192.168.1.10" };
@@ -61,24 +67,32 @@ public sealed class ConnectionForm : Form
         Checked = true,
         AutoSize = true
     };
-    private readonly Button _discoverButton = new() { Text = "کشف و بررسی ورود", Height = 42, Dock = DockStyle.Fill };
-    private readonly Button _continueButton = new() { Text = "ادامه به جست‌وجوی نام / IP / MAC", Height = 42, Dock = DockStyle.Fill, Enabled = false };
+    private readonly Button _discoverButton = new() { Text = "کشف و بررسی ورود", AutoSize = true, MinimumSize = new Size(200, 34) };
+    private readonly Button _continueButton = new() { Text = "ادامه به جست‌وجوی نام / IP / MAC", AutoSize = true, MinimumSize = new Size(270, 34), Enabled = false };
     private readonly Button _rediscoverButton = new() { Text = "بررسی مجدد تجهیزات", Height = 32, Width = 190, AutoSize = true, Margin = new Padding(3, 4, 3, 3) };
     private readonly Label _statusLabel = new() { Text = "اطلاعات اتصال را وارد کنید.", AutoSize = true, ForeColor = Color.DimGray };
+    private readonly ProgressBar _discoveryProgress = new()
+    {
+        Dock = DockStyle.Fill, Style = ProgressBarStyle.Marquee, MarqueeAnimationSpeed = 28, Visible = false,
+        Height = 8, Margin = new Padding(3, 5, 3, 3)
+    };
     private readonly DataGridView _devicesGrid = new();
     private CancellationTokenSource? _discoveryCancellation;
     private ConnectionOptions? _validatedConnection;
     private ClientSearchForm? _searchView;
     private NetworkScanControl? _networkScanView;
+    private bool _suppressErrorReportingToggle;
 
     public ConnectionForm(
         IClientLocator clientLocator,
         INetworkScanService networkScanService,
+        IPortManagementService portManagementService,
         IDeviceCredentialStore credentialStore,
         IConnectionProfileStore connectionProfileStore)
     {
         _clientLocator = clientLocator;
         _networkScanService = networkScanService;
+        _portManagementService = portManagementService;
         _credentialStore = credentialStore;
         _connectionProfileStore = connectionProfileStore;
         InitializeForm();
@@ -95,7 +109,11 @@ public sealed class ConnectionForm : Form
         };
         LocalizationManager.LanguageChanged += LanguageChanged;
         LanguageChanged(null, EventArgs.Empty);
-        Shown += async (_, _) => await CheckForUpdatesAsync(false);
+        Shown += async (_, _) =>
+        {
+            await InitializeErrorReportingAsync();
+            await CheckForUpdatesAsync(false);
+        };
     }
 
     private void InitializeForm()
@@ -112,11 +130,12 @@ public sealed class ConnectionForm : Form
 
     private void BuildLayout()
     {
-        var root = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(24), ColumnCount = 1, RowCount = 4 };
+        var root = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(24), ColumnCount = 1, RowCount = 5 };
         root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         root.RowStyles.Add(new RowStyle(SizeType.Absolute, 335));
-        root.RowStyles.Add(new RowStyle(SizeType.Absolute, 54));
+        root.RowStyles.Add(new RowStyle(SizeType.Absolute, 44));
         root.RowStyles.Add(new RowStyle(SizeType.Absolute, 52));
+        root.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         root.Controls.Add(new Label
         {
             Text = "کشف و اعتبارسنجی تجهیزات Cisco",
@@ -136,14 +155,24 @@ public sealed class ConnectionForm : Form
         fields.Controls.Add(_skipAlternativeCredentialsCheckBox, 1, 6);
         root.Controls.Add(fields);
 
-        var actionPanel = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2 };
-        actionPanel.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 210));
-        actionPanel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        actionPanel.Controls.Add(_discoverButton, 0, 0);
-        actionPanel.Controls.Add(_statusLabel, 1, 0);
-        _statusLabel.Anchor = AnchorStyles.Right;
+        var actionPanel = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Fill, AutoSize = false, WrapContents = false,
+            FlowDirection = LocalizationManager.Current.IsRightToLeft ? FlowDirection.RightToLeft : FlowDirection.LeftToRight,
+            Padding = new Padding(0, 3, 0, 3)
+        };
+        _discoverButton.Margin = _continueButton.Margin = new Padding(5, 2, 5, 2);
+        actionPanel.Controls.Add(_discoverButton);
+        actionPanel.Controls.Add(_continueButton);
         root.Controls.Add(actionPanel);
-        root.Controls.Add(_continueButton);
+        var progressPanel = new TableLayoutPanel { Dock = DockStyle.Fill, RowCount = 2, ColumnCount = 1 };
+        progressPanel.RowStyles.Add(new RowStyle(SizeType.Absolute, 30));
+        progressPanel.RowStyles.Add(new RowStyle(SizeType.Absolute, 12));
+        _statusLabel.Dock = DockStyle.Fill;
+        _statusLabel.TextAlign = ContentAlignment.MiddleCenter;
+        progressPanel.Controls.Add(_statusLabel);
+        progressPanel.Controls.Add(_discoveryProgress);
+        root.Controls.Add(progressPanel);
         _loginTab.Controls.Add(root);
         _mainTabs.TabPages.Add(_loginTab);
         BuildAboutTab();
@@ -159,7 +188,25 @@ public sealed class ConnectionForm : Form
         devicesLayout.Controls.Add(actions);
         devicesLayout.Controls.Add(_devicesGrid);
         _deviceInformationTab.Controls.Add(devicesLayout);
-        _topologyTab.Controls.Add(_topologyMap);
+        var topologyLayout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2 };
+        topologyLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 44));
+        topologyLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        var topologyActions = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true };
+        var showUnavailable = new CheckBox
+        {
+            Text = LocalizationManager.B("نمایش دستگاه‌های غیرقابل دسترس", "Show inaccessible devices"),
+            Checked = true, AutoSize = true, Anchor = AnchorStyles.None, Margin = new Padding(8, 10, 8, 3)
+        };
+        showUnavailable.CheckedChanged += (_, _) =>
+        {
+            _topologyMap.ShowInaccessibleDevices = showUnavailable.Checked;
+            _topologyMap.Invalidate();
+        };
+        var rearrange = new Button { Text = LocalizationManager.B("بازچینی نقشه", "Rearrange"), AutoSize = true, Height = 30 };
+        rearrange.Click += (_, _) => _topologyMap.Rearrange();
+        topologyActions.Controls.Add(showUnavailable); topologyActions.Controls.Add(rearrange);
+        topologyLayout.Controls.Add(topologyActions); topologyLayout.Controls.Add(_topologyMap);
+        _topologyTab.Controls.Add(topologyLayout);
         _devicesSubTabs.TabPages.Add(_deviceInformationTab);
         _devicesSubTabs.TabPages.Add(_topologyTab);
         _devicesTab.Controls.Add(_devicesSubTabs);
@@ -216,11 +263,14 @@ public sealed class ConnectionForm : Form
         };
         layout.Controls.Add(_openLogsButton);
         _remoteErrorReportingCheckBox.Checked = RemoteErrorReporter.IsEnabled;
-        _remoteErrorReportingStatusLabel.Text = _remoteErrorReportingCheckBox.Checked
+        _remoteErrorReportingStatusLabel.Text = _remoteErrorReportingCheckBox.Checked && RemoteErrorReporter.HasCredentials
             ? LocalizationManager.B("ارسال گزارش خطا فعال است.", "Error reporting is enabled.")
+            : _remoteErrorReportingCheckBox.Checked
+                ? LocalizationManager.B("اعتبارنامه Receiver تنظیم نشده است.", "Receiver credentials are not configured.")
             : LocalizationManager.B("ارسال گزارش خطا غیرفعال است.", "Error reporting is disabled.");
         _remoteErrorReportingCheckBox.CheckedChanged += async (_, _) =>
         {
+            if (_suppressErrorReportingToggle) return;
             RemoteErrorReporter.SetEnabled(_remoteErrorReportingCheckBox.Checked);
             if (!_remoteErrorReportingCheckBox.Checked)
             {
@@ -228,18 +278,45 @@ public sealed class ConnectionForm : Form
                     "ارسال گزارش خطا غیرفعال است.", "Error reporting is disabled.");
                 return;
             }
-            _remoteErrorReportingStatusLabel.Text = LocalizationManager.B(
-                "در حال ثبت برنامه در سرویس گزارش خطا...", "Registering the application with the error-reporting service...");
-            var sent = await RemoteErrorReporter.RegisterApplicationAsync();
-            _remoteErrorReportingStatusLabel.Text = sent
-                ? LocalizationManager.B("گزارش خطا فعال و اتصال با سرویس تأیید شد.",
-                    "Error reporting is enabled and the receiver connection was verified.")
-                : LocalizationManager.B("گزارش خطا فعال است؛ گزارش تا زمان دسترسی به سرویس محلی نگه‌داری می‌شود.",
-                    "Error reporting is enabled; reports remain queued locally until the receiver is available.");
+            await VerifyErrorReportingAsync();
         };
         layout.Controls.Add(_remoteErrorReportingCheckBox);
         layout.Controls.Add(_remoteErrorReportingStatusLabel);
         _aboutTab.Controls.Add(layout);
+    }
+
+    private async Task VerifyErrorReportingAsync()
+    {
+        if (!RemoteErrorReporter.HasCredentials)
+        {
+            _remoteErrorReportingStatusLabel.Text = LocalizationManager.B("در حال ثبت خودکار این نصب...",
+                "Automatically enrolling this installation...");
+            if (!await RemoteErrorReporter.EnsureEnrollmentAsync())
+            {
+                _remoteErrorReportingStatusLabel.Text = LocalizationManager.B(
+                    "ثبت خودکار در Receiver ناموفق بود؛ پس از بروزرسانی سرور دوباره تلاش می‌شود.",
+                    "Automatic Receiver enrollment failed; it will retry after the server is updated.");
+                return;
+            }
+        }
+        _remoteErrorReportingStatusLabel.Text = LocalizationManager.B(
+            "در حال آزمایش اتصال به سرویس گزارش خطا...",
+            "Testing the connection to the error-reporting service...");
+        var sent = await RemoteErrorReporter.RegisterApplicationAsync();
+        _remoteErrorReportingStatusLabel.Text = sent
+            ? LocalizationManager.B("گزارش خطا فعال و اتصال با سرویس تأیید شد.",
+                "Error reporting is enabled and the receiver connection was verified.")
+            : LocalizationManager.B("گزارش خطا فعال است؛ گزارش تا زمان دسترسی به سرویس محلی نگه‌داری می‌شود.",
+                "Error reporting is enabled; reports remain queued locally until the receiver is available.");
+    }
+
+    private async Task InitializeErrorReportingAsync()
+    {
+        if (!RemoteErrorReporter.IsEnabled) RemoteErrorReporter.SetEnabled(true);
+        _suppressErrorReportingToggle = true;
+        _remoteErrorReportingCheckBox.Checked = true;
+        _suppressErrorReportingToggle = false;
+        await VerifyErrorReportingAsync();
     }
 
     private void ConfigureToolbar()
@@ -263,6 +340,7 @@ public sealed class ConnectionForm : Form
         _languageLabel.Text = LocalizationManager.T("زبان");
         _aboutUpdateButton.Text = LocalizationManager.T("بررسی بروزرسانی");
         _openLogsButton.Text = LocalizationManager.T("باز کردن پوشه لاگ‌ها");
+        _configureErrorReportingButton.Text = LocalizationManager.T("تنظیم اتصال گزارش خطا");
         _remoteErrorReportingCheckBox.Text = LocalizationManager.T("ارسال خودکار گزارش خطای محافظت‌شده");
         _remoteErrorReportingStatusLabel.Text = _remoteErrorReportingCheckBox.Checked
             ? LocalizationManager.B("ارسال گزارش خطا فعال است.", "Error reporting is enabled.")
@@ -361,6 +439,8 @@ public sealed class ConnectionForm : Form
         _devicesGrid.Rows.Clear();
         _topologyMap.SetTopology([], []);
         SetBusy(true);
+        _statusLabel.Text = LocalizationManager.B("در حال اتصال، کشف تجهیزات و دریافت جدول‌های MAC؛ لطفاً منتظر بمانید...",
+            "Connecting, discovering devices and collecting MAC tables. Please wait...");
         var progress = new Progress<ClientLocationProgress>(x => _statusLabel.Text = LocalizationManager.T(x.Message));
 
         try
@@ -449,7 +529,8 @@ public sealed class ConnectionForm : Form
 
         _networkScanView?.Dispose();
         _networkScanTab.Controls.Clear();
-        _networkScanView = new NetworkScanControl(_networkScanService, _validatedConnection);
+        _networkScanView = new NetworkScanControl(_networkScanService, _portManagementService,
+            _validatedConnection);
         _networkScanTab.Controls.Add(_networkScanView);
         LocalizationManager.Apply(this);
         _ = _networkScanView.StartSavedScanAsync();
@@ -567,6 +648,8 @@ public sealed class ConnectionForm : Form
             control.Enabled = !busy;
         _discoverNeighborsCheckBox.Enabled = !busy;
         _skipAlternativeCredentialsCheckBox.Enabled = !busy;
+        _discoveryProgress.Visible = busy;
+        _discoveryProgress.MarqueeAnimationSpeed = busy ? 28 : 0;
         UseWaitCursor = busy;
     }
 

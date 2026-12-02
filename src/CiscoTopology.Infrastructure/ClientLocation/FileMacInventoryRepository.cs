@@ -42,6 +42,14 @@ public sealed class FileMacInventoryRepository : IMacInventoryRepository
         }
     }
 
+    public void Clear()
+    {
+        lock (_sync)
+        {
+            if (File.Exists(_filePath)) File.Delete(_filePath);
+        }
+    }
+
     private List<MacInventoryEntry> Load()
     {
         try
