@@ -30,6 +30,8 @@
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
       <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
     </Content>
+    <EmbeddedResource Include="..\..\assets\branding\CiscoNetworkScanner.ico"
+                      LogicalName="CiscoTopology.WinForms.Branding.CiscoNetworkScanner.ico" />
   </ItemGroup>
 
 </Project>

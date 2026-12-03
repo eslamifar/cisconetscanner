@@ -2,6 +2,41 @@
 
 This file summarizes the important user-visible changes in Cisco Network Scanner releases.
 
+## 1.0.5 - 2026-12-03
+
+### Added
+
+- A Write Memory action for saving the running configuration on the selected Cisco device or all discovered
+  devices, with confirmation, per-device progress, success/failure status, and error logging.
+- Cisco errdisable-recovery inspection and configuration for link-flap, UDLD, and storm-control causes, using the
+  minimum recovery interval supported by each device.
+- An Errdisable recovery diagnostic that combines recovery state, err-disabled interfaces, relevant logs, and
+  device-version information.
+- Direct access to port management by double-clicking a client-location result.
+- A shared embedded application icon for connection, credential, client-search, port-management, update-download,
+  error-reporting, and Write Memory progress windows.
+
+### Changed
+
+- Port-management changes now refresh matching client-search and network-scan rows immediately after verification.
+- Port mode detection now prefers live operational switchport details and distinguishes Access, Trunk, Routed,
+  Port-channel, and infrastructure-path interfaces more accurately.
+- Port-management configuration is shown first, tracks only actual user edits, previews global errdisable commands,
+  and includes errdisable state in apply, rollback, close, and save workflows.
+- Restart, shutdown, no-shutdown, and PoE restart operations now show explicit operation-specific confirmations.
+- Client-location evidence and the Very high confidence level are translated more consistently in Persian and
+  English.
+- Network-scan labels, Write Memory messages, progress states, recovery text, and confirmation messages are
+  synchronized across the Persian and English language files.
+
+### Fixed
+
+- Incorrect Access/Trunk classification when an interface's live operational mode disagreed with its VLAN summary.
+- Port-management close prompts appearing after a save even when the user had not made a new edit.
+- Network-scan and client-search rows retaining stale port mode, VLAN, description, or switchport details after a
+  verified port change.
+- Missing application branding on secondary dialogs and utility windows.
+
 ## 1.0.4 - 2026-12-02
 
 ### Added

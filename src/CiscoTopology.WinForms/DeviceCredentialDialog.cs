@@ -2,7 +2,7 @@ using CiscoTopology.Application;
 
 namespace CiscoTopology.WinForms;
 
-public sealed class DeviceCredentialDialog : Form
+public sealed class DeviceCredentialDialog : BrandedForm
 {
     private readonly TextBox _usernameTextBox = new();
     private readonly TextBox _passwordTextBox = new() { UseSystemPasswordChar = true };

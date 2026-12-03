@@ -1,6 +1,6 @@
 namespace CiscoTopology.WinForms;
 
-internal sealed class ErrorReportingCredentialForm : Form
+internal sealed class ErrorReportingCredentialForm : BrandedForm
 {
     private readonly TextBox _clientId = new() { Dock = DockStyle.Fill, RightToLeft = RightToLeft.No };
     private readonly TextBox _clientSecret = new()

@@ -111,8 +111,7 @@ public sealed class NetworkScanService(
         {
             entries.Add(new(string.IsNullOrWhiteSpace(port.Description) ? port.InterfaceName : port.Description,
                 string.Empty, null, port.Vlan,
-                IsInfrastructurePort(port.DeviceIpAddress, port.InterfaceName, command.Links) ? "Trunk/Path" :
-                port.Vlan.Equals("trunk", StringComparison.OrdinalIgnoreCase) ? "Trunk" : "Access/Endpoint",
+                InterfaceMode(port.InterfaceName, port.DeviceIpAddress, port.Vlan, port.PortDetails, command.Links),
                 port.InterfaceName, port.DeviceIpAddress,
                 port.DeviceName, "نامشخص", "پورت متصل است؛ MAC و IP پیدا نشد", "فعال روی پورت",
                 scannedAt, port.Description, port.PortDetails, true));
@@ -123,7 +122,7 @@ public sealed class NetworkScanService(
         {
             entries.Add(new(string.IsNullOrWhiteSpace(port.Description) ? port.InterfaceName : port.Description,
                 string.Empty, null, port.Vlan,
-                port.Vlan.Equals("trunk", StringComparison.OrdinalIgnoreCase) ? "Trunk" : "Access/Endpoint",
+                InterfaceMode(port.InterfaceName, port.DeviceIpAddress, port.Vlan, port.PortDetails, command.Links),
                 port.InterfaceName, port.DeviceIpAddress, port.DeviceName, "نامشخص",
                 "پورت در حال حاضر متصل نیست", "قطع", scannedAt, port.Description, port.PortDetails, true));
         }
@@ -505,7 +504,20 @@ public sealed class NetworkScanService(
     }
 
     private static string InterfaceMode(MacInventoryEntry entry, IReadOnlyCollection<DiscoveredCiscoLink> links) =>
-        IsInfrastructure(entry, links) ? "Trunk/Path" : entry.InterfaceName.StartsWith("Po", StringComparison.OrdinalIgnoreCase) ? "Port-channel" : "Access/Endpoint";
+        InterfaceMode(entry.InterfaceName, entry.DeviceIpAddress, entry.Vlan, entry.PortDetails, links);
+
+    private static string InterfaceMode(string interfaceName, string deviceIp, string? vlan, string? portDetails,
+        IReadOnlyCollection<DiscoveredCiscoLink> links)
+    {
+        var operationalMode = System.Text.RegularExpressions.Regex.Match(portDetails ?? string.Empty,
+            @"(?:^|;\s*)Operational Mode:\s*([^;]+)",
+            System.Text.RegularExpressions.RegexOptions.IgnoreCase).Groups[1].Value;
+        if (operationalMode.Contains("trunk", StringComparison.OrdinalIgnoreCase)) return "Trunk";
+        if (operationalMode.Contains("access", StringComparison.OrdinalIgnoreCase)) return "Access";
+        if (interfaceName.StartsWith("Po", StringComparison.OrdinalIgnoreCase)) return "Port-channel";
+        if (IsInfrastructurePort(deviceIp, interfaceName, links)) return "Trunk/Path";
+        return vlan?.Equals("trunk", StringComparison.OrdinalIgnoreCase) == true ? "Trunk" : "Access";
+    }
 
     private static int CandidateScore(MacInventoryEntry entry, IReadOnlyCollection<DiscoveredCiscoLink> links) =>
         (IsInfrastructure(entry, links) ? -100 : 80) + (entry.InterfaceName.StartsWith("Po", StringComparison.OrdinalIgnoreCase) ? -60 : 20);

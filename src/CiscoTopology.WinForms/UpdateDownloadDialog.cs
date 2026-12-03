@@ -2,7 +2,7 @@ using System.Diagnostics;
 
 namespace CiscoTopology.WinForms;
 
-public sealed class UpdateDownloadDialog : Form
+public sealed class UpdateDownloadDialog : BrandedForm
 {
     private readonly UpdateInfo _update;
     private readonly Label _statusLabel = new() { AutoSize = true, Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft };

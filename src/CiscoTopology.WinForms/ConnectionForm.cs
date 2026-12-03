@@ -5,7 +5,7 @@ using CiscoTopology.Application;
 
 namespace CiscoTopology.WinForms;
 
-public sealed class ConnectionForm : Form
+public sealed class ConnectionForm : BrandedForm
 {
     private readonly TabControl _mainTabs = new()
     {
@@ -512,13 +512,15 @@ public sealed class ConnectionForm : Form
     private void RevealWorkspaceTabs()
     {
         if (_validatedConnection is null) return;
+        _mainTabs.TabPages.Remove(_aboutTab);
         if (!_mainTabs.TabPages.Contains(_devicesTab)) _mainTabs.TabPages.Add(_devicesTab);
         if (!_mainTabs.TabPages.Contains(_searchTab)) _mainTabs.TabPages.Add(_searchTab);
         if (!_mainTabs.TabPages.Contains(_networkScanTab)) _mainTabs.TabPages.Add(_networkScanTab);
+        _mainTabs.TabPages.Add(_aboutTab);
 
         _searchView?.Dispose();
         _searchTab.Controls.Clear();
-        _searchView = new ClientSearchForm(_clientLocator, _validatedConnection)
+        _searchView = new ClientSearchForm(_clientLocator, _portManagementService, _validatedConnection)
         {
             TopLevel = false,
             FormBorderStyle = FormBorderStyle.None,

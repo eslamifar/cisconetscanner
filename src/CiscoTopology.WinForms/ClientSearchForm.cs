@@ -1,13 +1,15 @@
 using System.Net;
 using System.Reflection;
 using System.Text;
+using System.Text.RegularExpressions;
 using CiscoTopology.Application;
 
 namespace CiscoTopology.WinForms;
 
-public sealed class ClientSearchForm : Form
+public sealed class ClientSearchForm : BrandedForm
 {
     private readonly IClientLocator _clientLocator;
+    private readonly IPortManagementService _portManagementService;
     private ConnectionOptions _connection;
     private readonly TextBox _targetTextBox = new()
     {
@@ -28,9 +30,11 @@ public sealed class ClientSearchForm : Form
     private readonly List<string> _diagnosticLines = [];
     private CancellationTokenSource? _operationCancellation;
 
-    public ClientSearchForm(IClientLocator clientLocator, ConnectionOptions connection)
+    public ClientSearchForm(IClientLocator clientLocator, IPortManagementService portManagementService,
+        ConnectionOptions connection)
     {
         _clientLocator = clientLocator;
+        _portManagementService = portManagementService;
         _connection = connection;
         InitializeForm();
         BuildLayout();
@@ -42,6 +46,7 @@ public sealed class ClientSearchForm : Form
         _rediscoverButton.Click += RediscoverButtonClick;
         _copyDiagnosticsButton.Click += CopyDiagnosticsButtonClick;
         _resultsGrid.CellClick += ResultsGridCellClick;
+        _resultsGrid.CellDoubleClick += ResultsGridCellDoubleClick;
     }
 
     private void InitializeForm()
@@ -173,7 +178,8 @@ public sealed class ClientSearchForm : Form
                     result.Evidence.Contains("زیرساختی", StringComparison.OrdinalIgnoreCase)
                         ? LocalizationManager.B("مسیر بین تجهیزات", "Inter-switch path")
                         : LocalizationManager.B("کاندید تأییدنشده", "Unverified candidate"),
-                    TranslateConfidence(result.ConfidenceLevel), LocalizationManager.T(result.Evidence));
+                    TranslateConfidence(result.ConfidenceLevel), TranslateEvidence(result.Evidence));
+                _resultsGrid.Rows[rowIndex].Tag = result;
                 if (result.IsLikelyAttachment)
                 {
                     _resultsGrid.Rows[rowIndex].DefaultCellStyle.BackColor = Color.LightGreen;
@@ -305,6 +311,35 @@ public sealed class ClientSearchForm : Form
         _statusLabel.Text = LocalizationManager.B("اطلاعات ردیف با جداکننده Tab در Clipboard کپی شد.", "The row was copied as tab-separated text.");
     }
 
+    private void ResultsGridCellDoubleClick(object? sender, DataGridViewCellEventArgs e)
+    {
+        if (e.RowIndex < 0 || _cancelButton.Enabled ||
+            _resultsGrid.Rows[e.RowIndex].Tag is not ClientLocationResult result) return;
+
+        var knownUplink = _connection.Links.Any(link =>
+            link.SourceIpAddress.Equals(result.DeviceIpAddress, StringComparison.OrdinalIgnoreCase) &&
+            InterfaceKey(link.SourceInterface) == InterfaceKey(result.InterfaceName));
+        var request = new PortManagementRequest(result.DeviceIpAddress, result.DeviceName, result.InterfaceName,
+            _connection.SshPort, _connection.Credential, knownUplink);
+        using var dialog = new PortManagementForm(_portManagementService, request);
+        dialog.SnapshotChanged += snapshot => UpdateResultRow(e.RowIndex, snapshot);
+        dialog.ShowDialog(this);
+    }
+
+    private void UpdateResultRow(int rowIndex, PortSnapshot snapshot)
+    {
+        if (rowIndex < 0 || rowIndex >= _resultsGrid.Rows.Count ||
+            _resultsGrid.Rows[rowIndex].Tag is not ClientLocationResult result) return;
+
+        var mode = snapshot.IsTrunk ? "Trunk" : snapshot.SupportsSwitchport ? "Access" : "Routed";
+        var vlanMatch = Regex.Match(snapshot.Switchport,
+            snapshot.IsTrunk ? @"(?im)^\s*Trunking Native Mode VLAN:\s*(\d+)" : @"(?im)^\s*Access Mode VLAN:\s*(\d+)");
+        var vlan = vlanMatch.Success ? vlanMatch.Groups[1].Value : result.Vlan;
+        _resultsGrid.Rows[rowIndex].Cells["Mode"].Value = TranslateMode(mode);
+        _resultsGrid.Rows[rowIndex].Cells["Vlan"].Value = vlan;
+        _resultsGrid.Rows[rowIndex].Tag = result with { InterfaceMode = mode, Vlan = vlan };
+    }
+
     private void RefreshDevicesGrid()
     {
         _devicesGrid.Rows.Clear();
@@ -343,11 +378,22 @@ public sealed class ClientSearchForm : Form
 
     private static string TranslateConfidence(string value) => value switch
     {
+        "بسیار بالا" or "Very high" => LocalizationManager.B("بسیار بالا", "Very high"),
         "بالا" or "High" => LocalizationManager.B("بالا", "High"),
         "متوسط" or "Medium" => LocalizationManager.B("متوسط", "Medium"),
         "پایین" or "Low" => LocalizationManager.B("پایین", "Low"),
         _ => value
     };
+
+    private static string TranslateEvidence(string value) => string.Join(LocalizationManager.B("؛ ", "; "), value
+        .Split('؛', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+        .Select(LocalizationManager.T));
+
+    private static string InterfaceKey(string value) => value.Trim()
+        .Replace("TenGigabitEthernet", "Te", StringComparison.OrdinalIgnoreCase)
+        .Replace("GigabitEthernet", "Gi", StringComparison.OrdinalIgnoreCase)
+        .Replace("FastEthernet", "Fa", StringComparison.OrdinalIgnoreCase)
+        .Replace("Port-channel", "Po", StringComparison.OrdinalIgnoreCase).ToLowerInvariant();
 
     private static string TranslateDeviceStatus(string value) => value switch
     {

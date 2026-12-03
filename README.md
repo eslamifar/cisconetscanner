@@ -7,7 +7,7 @@
 Cisco Network Scanner is a Windows desktop application for discovering Cisco switches, validating SSH access,
 building a persistent MAC address inventory, and locating a client device on the most likely physical switch port.
 
-Current stable version: **1.0.4**
+Current stable version: **1.0.5**
 
 ## Features
 
@@ -16,6 +16,7 @@ Current stable version: **1.0.4**
 - Builds a persistent inventory of MAC addresses from all accessible switches and ports.
 - Provides guarded switch-port management for configuration, diagnostics, security review, PoE, cable testing,
   controlled restarts, rollback, and direct CLI commands.
+- Configures and diagnoses Cisco errdisable recovery using limits reported by each device.
 - Draws a CDP-based Cisco topology map with the most-connected switch centered and local/remote port labels.
 - Resolves EtherChannel members in topology links and supports manually repositioning devices for clearer maps.
 - Accepts a computer name, IPv4 address, or MAC address as the search target.
@@ -26,6 +27,7 @@ Current stable version: **1.0.4**
 - Scans one or more IPv4 CIDR ranges and inspects connected switch ports for endpoints outside those ranges.
 - Supports scheduled automatic network scans while the application remains open.
 - Filters network-scan results by free text and by a specific Cisco device.
+- Saves running configuration on one selected Cisco device or all discovered devices with per-device progress.
 - Exports a persistent Excel workbook with a History sheet that records device changes.
 - Includes switch-port summaries, descriptions, operational details, and their changes in Excel reports.
 - Displays the model, IOS version, and serial number reported by accessible Cisco devices.

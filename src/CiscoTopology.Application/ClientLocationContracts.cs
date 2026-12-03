@@ -140,6 +140,9 @@ public sealed record PortApplyRequest(PortManagementRequest Port, IReadOnlyColle
 public sealed record PortApplyResult(bool Succeeded, IReadOnlyCollection<string> ExecutedCommands,
     string Output, PortSnapshot VerifiedSnapshot);
 
+public sealed record ErrdisableRecoverySnapshot(bool Enabled, string Output, int MinimumIntervalSeconds,
+    int ConfiguredIntervalSeconds);
+
 public interface IPortManagementService
 {
     Task<PortSnapshot> LoadAsync(PortManagementRequest request, CancellationToken cancellationToken = default);
@@ -147,6 +150,10 @@ public interface IPortManagementService
     Task<string> RunDiagnosticAsync(PortManagementRequest request, string diagnostic,
         CancellationToken cancellationToken = default);
     Task SaveConfigurationAsync(PortManagementRequest request, CancellationToken cancellationToken = default);
+    Task<ErrdisableRecoverySnapshot> LoadErrdisableRecoveryAsync(PortManagementRequest request,
+        CancellationToken cancellationToken = default);
+    Task<ErrdisableRecoverySnapshot> ConfigureErrdisableRecoveryAsync(PortManagementRequest request, bool enabled,
+        CancellationToken cancellationToken = default);
     Task<string> ExecuteCliAsync(PortManagementRequest request, IReadOnlyCollection<string> commands,
         CancellationToken cancellationToken = default);
 }

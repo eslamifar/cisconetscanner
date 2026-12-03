@@ -68,6 +68,10 @@ public sealed partial class PortManagementService(
             "PortLogs" => session.Run($"show logging | include {LogPortToken(port)}", TimeSpan.FromSeconds(45)),
             "Security" => string.Join("\n\n", session.Run($"show port-security interface {port}"),
                 session.Run($"show spanning-tree interface {port} detail")),
+            "ErrdisableRecovery" => string.Join("\n\n", session.Run("show errdisable recovery"),
+                session.Run("show interfaces status err-disabled"),
+                session.Run("show logging | include ERR|err-disable|LINK"),
+                session.Run("show version", TimeSpan.FromSeconds(45))),
             _ => throw new ArgumentException("Unsupported diagnostic operation.")
         };
     }, cancellationToken);
@@ -80,6 +84,39 @@ public sealed partial class PortManagementService(
         session.Run("write memory", TimeSpan.FromSeconds(60));
         logger.LogWarning("PORT_AUDIT user={User}; switch={Switch}; action=WRITE_MEMORY; result=SUCCESS",
             Environment.UserName, request.SwitchIpAddress);
+    }, cancellationToken);
+
+    public Task<ErrdisableRecoverySnapshot> LoadErrdisableRecoveryAsync(PortManagementRequest request,
+        CancellationToken cancellationToken = default) => Task.Run(() =>
+    {
+        using var session = Open(request);
+        cancellationToken.ThrowIfCancellationRequested();
+        var minimumInterval = ReadMinimumRecoveryInterval(session);
+        return ParseErrdisableRecovery(session.Run("show errdisable recovery", TimeSpan.FromSeconds(45)), minimumInterval);
+    }, cancellationToken);
+
+    public Task<ErrdisableRecoverySnapshot> ConfigureErrdisableRecoveryAsync(PortManagementRequest request,
+        bool enabled, CancellationToken cancellationToken = default) => Task.Run(() =>
+    {
+        using var session = Open(request);
+        var minimumInterval = ReadMinimumRecoveryInterval(session);
+        var commands = enabled
+            ? new[] { "errdisable recovery cause link-flap", "errdisable recovery cause udld",
+                "errdisable recovery cause storm-control", $"errdisable recovery interval {minimumInterval}" }
+            : new[] { "no errdisable recovery cause link-flap", "no errdisable recovery cause udld",
+                "no errdisable recovery cause storm-control", "no errdisable recovery interval" };
+        session.Run("configure terminal");
+        foreach (var command in commands)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var response = session.Run(command, TimeSpan.FromSeconds(30));
+            if (IsRejected(response)) throw new InvalidOperationException($"Cisco rejected '{command}': {response}");
+        }
+        session.Run("end");
+        var verified = ParseErrdisableRecovery(session.Run("show errdisable recovery", TimeSpan.FromSeconds(45)), minimumInterval);
+        logger.LogWarning("PORT_AUDIT user={User}; switch={Switch}; action=ERRDISABLE_RECOVERY; enabled={Enabled}; result=SUCCESS",
+            Environment.UserName, request.SwitchIpAddress, enabled);
+        return verified;
     }, cancellationToken);
 
     public Task<string> ExecuteCliAsync(PortManagementRequest request, IReadOnlyCollection<string> commands,
@@ -173,6 +210,33 @@ public sealed partial class PortManagementService(
 
     private static bool IsInvalid(string output) => output.Contains("Invalid input", StringComparison.OrdinalIgnoreCase) ||
                                                      output.Contains("Command unavailable", StringComparison.OrdinalIgnoreCase);
+    private static bool IsRejected(string output) => IsInvalid(output) ||
+        output.Contains("Ambiguous command", StringComparison.OrdinalIgnoreCase) ||
+        output.Contains("Incomplete command", StringComparison.OrdinalIgnoreCase);
+    private static int ReadMinimumRecoveryInterval(CiscoCommandSession session)
+    {
+        try
+        {
+            session.Run("configure terminal");
+            var help = session.Run("errdisable recovery interval ?", TimeSpan.FromSeconds(30));
+            session.Run("end");
+            var match = Regex.Match(help, @"<\s*(\d+)\s*-\s*\d+\s*>");
+            if (match.Success && int.TryParse(match.Groups[1].Value, out var minimum)) return minimum;
+        }
+        catch { try { session.Run("end"); } catch { } }
+        return 30;
+    }
+
+    private static ErrdisableRecoverySnapshot ParseErrdisableRecovery(string output, int minimumInterval)
+    {
+        var causesEnabled = new[] { "link-flap", "udld", "storm-control" }.All(cause => Regex.IsMatch(output,
+            $@"(?im)^\s*{Regex.Escape(cause)}\s+.*\bEnabled\b"));
+        var intervalMatch = Regex.Match(output,
+            @"(?im)(?:Timer\s+interval|Recovery\s+interval|Interval)\s*:?\s*(\d+)\s*(?:seconds?)?");
+        var configuredInterval = intervalMatch.Success && int.TryParse(intervalMatch.Groups[1].Value, out var seconds)
+            ? seconds : 300;
+        return new(causesEnabled && configuredInterval == minimumInterval, output, minimumInterval, configuredInterval);
+    }
     private static string LogPortToken(string port) => Regex.Replace(port, "^(?:GigabitEthernet|FastEthernet|TenGigabitEthernet)", string.Empty,
         RegexOptions.IgnoreCase);
     private static string InterfaceKey(string value) => value.Trim()

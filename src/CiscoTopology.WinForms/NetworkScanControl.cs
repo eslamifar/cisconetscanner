@@ -30,6 +30,11 @@ public sealed class NetworkScanControl : UserControl
     {
         DropDownStyle = ComboBoxStyle.DropDownList, Width = 220, Margin = new Padding(5)
     };
+    private readonly Button _writeMemoryButton = new()
+    {
+        Text = LocalizationManager.B("Write Memory", "Write Memory"), AutoSize = true, Height = 30,
+        Enabled = false, Margin = new Padding(5)
+    };
     private readonly Label _portEditHint = new() { AutoSize = true, ForeColor = Color.DimGray, Padding = new Padding(8, 6, 0, 0) };
     private readonly CheckBox _autoRefreshCheckBox = new() { Text = "بروزرسانی خودکار", AutoSize = true };
     private readonly NumericUpDown _refreshIntervalInput = new()
@@ -75,6 +80,7 @@ public sealed class NetworkScanControl : UserControl
         _filterTextBox.TextChanged += (_, _) => ApplyTableFilter();
         _clearFilterButton.Click += (_, _) => _filterTextBox.Clear();
         _ciscoFilterCombo.SelectedIndexChanged += (_, _) => ApplyTableFilter();
+        _writeMemoryButton.Click += async (_, _) => await WriteMemoryAsync();
         _autoRefreshCheckBox.CheckedChanged += RefreshScheduleChanged;
         _refreshIntervalInput.ValueChanged += RefreshScheduleChanged;
         _refreshUnitCombo.SelectedIndexChanged += RefreshScheduleChanged;
@@ -95,8 +101,8 @@ public sealed class NetworkScanControl : UserControl
         var root = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(12), ColumnCount = 1, RowCount = 5 };
         root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        root.RowStyles.Add(new RowStyle(SizeType.Absolute, 36));
-        root.RowStyles.Add(new RowStyle(SizeType.Absolute, 42));
+        root.RowStyles.Add(new RowStyle(SizeType.Absolute, 30));
+        root.RowStyles.Add(new RowStyle(SizeType.Absolute, 46));
         root.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         var cidrRow = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 2, Padding = new Padding(0, 4, 0, 4) };
         cidrRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
@@ -129,7 +135,7 @@ public sealed class NetworkScanControl : UserControl
         var filterPanel = new FlowLayoutPanel
         {
             Dock = DockStyle.Fill, AutoSize = true, WrapContents = false,
-            FlowDirection = FlowDirection.RightToLeft, Padding = new Padding(0, 3, 0, 3)
+            FlowDirection = FlowDirection.RightToLeft, Padding = new Padding(0, 1, 0, 1)
         };
         filterPanel.Controls.Add(new Label
         {
@@ -142,6 +148,7 @@ public sealed class NetworkScanControl : UserControl
             Text = "سیسکو:", AutoSize = true, Anchor = AnchorStyles.None, Padding = new Padding(0, 6, 0, 0)
         });
         filterPanel.Controls.Add(_ciscoFilterCombo);
+        filterPanel.Controls.Add(_writeMemoryButton);
         _portEditHint.Text = LocalizationManager.B("برای مدیریت پورت روی ردیف دوبار کلیک کنید.",
             "Double-click a port row to manage it.");
         filterPanel.Controls.Add(_portEditHint);
@@ -168,7 +175,7 @@ public sealed class NetworkScanControl : UserControl
         _grid.ColumnHeadersDefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleCenter;
         _grid.DefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleCenter;
         _grid.DefaultCellStyle.WrapMode = DataGridViewTriState.False;
-        foreach (var header in new[] { "نام دستگاه", "IP", "MAC", "VLAN", "نوع پورت", "پورت", "IP سیسکو", "سیسکو", "اطمینان", "وضعیت", "توضیحات پورت", "جزئیات پورت" })
+        foreach (var header in new[] { "نام دستگاه", "IP", "MAC", "VLAN", "نوع پورت", "پورت", "IP سیسکو", "سیسکو", "اطمینان", "وضعیت", "شرح پورت", "جزئیات پورت" })
             _grid.Columns.Add(header, header);
         _grid.SortCompare += GridSortCompare;
         RefreshCiscoFilterOptions();
@@ -258,6 +265,7 @@ public sealed class NetworkScanControl : UserControl
         _cidrTextBox.Enabled = !busy;
         _domainTextBox.Enabled = !busy;
         _ciscoFilterCombo.Enabled = !busy;
+        _writeMemoryButton.Enabled = !busy && _ciscoFilterCombo.Items.Count > 1;
         UseWaitCursor = busy;
     }
 
@@ -299,6 +307,76 @@ public sealed class NetworkScanControl : UserControl
             .FirstOrDefault(x => string.Equals(x.IpAddress, selectedIp, StringComparison.OrdinalIgnoreCase))
             ?? _ciscoFilterCombo.Items[0];
         _ciscoFilterCombo.EndUpdate();
+        _writeMemoryButton.Enabled = options.Count > 0 && !_isScanning;
+    }
+
+    private async Task WriteMemoryAsync()
+    {
+        if (_isScanning) return;
+        var selected = _ciscoFilterCombo.SelectedItem as CiscoFilterOption;
+        var targets = _ciscoFilterCombo.Items.Cast<CiscoFilterOption>()
+            .Where(option => option.IpAddress is not null &&
+                             (selected?.IpAddress is null || string.Equals(option.IpAddress, selected.IpAddress,
+                                 StringComparison.OrdinalIgnoreCase)))
+            .ToList();
+        if (targets.Count == 0) return;
+
+        var confirmation = selected?.IpAddress is null
+            ? LocalizationManager.B("Write Memory روی همه سیسکوها اجرا شود؟", "Run Write Memory on all Cisco devices?")
+            : LocalizationManager.B("Write Memory روی سیسکوی انتخاب‌شده اجرا شود؟", "Run Write Memory on the selected Cisco device?");
+        if (MessageBox.Show(this, confirmation, LocalizationManager.B("Write Memory", "Write Memory"), MessageBoxButtons.YesNo,
+                MessageBoxIcon.Question) != DialogResult.Yes) return;
+
+        _writeMemoryButton.Enabled = false;
+        _ciscoFilterCombo.Enabled = false;
+        UseWaitCursor = true;
+        var succeeded = 0;
+        var failed = new List<(CiscoFilterOption Target, Exception Error)>();
+        var progressDialog = new WriteMemoryProgressDialog(targets);
+        progressDialog.Show(this);
+        progressDialog.BringToFront();
+        try
+        {
+            for (var index = 0; index < targets.Count; index++)
+            {
+                var target = targets[index];
+                var progressText = string.Format(LocalizationManager.B(
+                        "در حال اجرای Write Memory روی {0} ({1})؛ {2} از {3}...",
+                        "Running Write Memory on {0} ({1}); {2} of {3}..."),
+                    target.DeviceName, target.IpAddress, index + 1, targets.Count);
+                _statusLabel.Text = progressText;
+                _statusLabel.Refresh();
+                progressDialog.MarkRunning(index, progressText);
+                try
+                {
+                    await _portManagementService.SaveConfigurationAsync(new PortManagementRequest(
+                        target.IpAddress!, target.DeviceName ?? target.IpAddress!, "Fa0",
+                        _connection.SshPort, _connection.Credential));
+                    succeeded++;
+                    progressDialog.MarkSucceeded(index);
+                }
+                catch (Exception ex)
+                {
+                    failed.Add((target, ex));
+                    progressDialog.MarkFailed(index, ex.Message);
+                    ApplicationLog.Write("ERROR", "WriteMemory",
+                        $"Write Memory failed on {target.DeviceName} ({target.IpAddress}).", ex);
+                }
+            }
+
+            _statusLabel.Text = failed.Count == 0
+                ? string.Format(LocalizationManager.B("Write Memory با موفقیت روی {0} سیسکو اجرا شد.",
+                    "Write Memory succeeded on {0} Cisco device(s)."), succeeded)
+                : string.Format(LocalizationManager.B("Write Memory روی {0} سیسکو موفق و روی {1} سیسکو ناموفق بود.",
+                    "Write Memory succeeded on {0} and failed on {1} Cisco device(s)."), succeeded, failed.Count);
+            progressDialog.Complete(_statusLabel.Text, failed.Count > 0);
+        }
+        finally
+        {
+            UseWaitCursor = false;
+            _ciscoFilterCombo.Enabled = true;
+            _writeMemoryButton.Enabled = targets.Count > 0;
+        }
     }
 
     private void OpenWorkbook()
@@ -423,7 +501,43 @@ public sealed class NetworkScanControl : UserControl
         var request = new PortManagementRequest(entry.SwitchIpAddress!, entry.SwitchName ?? entry.SwitchIpAddress!,
             entry.InterfaceName!, _connection.SshPort, _connection.Credential, knownUplink);
         using var dialog = new PortManagementForm(_portManagementService, request);
+        dialog.SnapshotChanged += snapshot => UpdatePortRows(snapshot);
         dialog.ShowDialog(this);
+    }
+
+    private void UpdatePortRows(PortSnapshot snapshot)
+    {
+        var description = Regex.Match(snapshot.RunningConfig, @"(?m)^\s*description\s+(.+)$") is { Success: true } match
+            ? match.Groups[1].Value.Trim()
+            : string.Empty;
+        var mode = snapshot.IsTrunk ? "Trunk" : snapshot.SupportsSwitchport ? "Access" : "Routed";
+        var switchportDetails = snapshot.Switchport.Replace("\r", string.Empty).Split('\n')
+            .Select(line => line.Trim())
+            .Where(line => new[]
+            {
+                "Operational Mode:", "Access Mode VLAN:", "Trunking Native Mode VLAN:",
+                "Trunking VLANs Enabled:", "Voice VLAN:"
+            }.Any(label => line.StartsWith(label, StringComparison.OrdinalIgnoreCase)));
+        var details = string.Join("; ", switchportDetails);
+
+        foreach (DataGridViewRow row in _grid.Rows)
+        {
+            if (row.Tag is not NetworkScanEntry item ||
+                !string.Equals(item.SwitchIpAddress, snapshot.SwitchIpAddress, StringComparison.OrdinalIgnoreCase) ||
+                InterfaceKey(item.InterfaceName ?? string.Empty) != InterfaceKey(snapshot.InterfaceName)) continue;
+
+            var updated = item with
+            {
+                InterfaceMode = mode,
+                Description = description,
+                PortDetails = details
+            };
+            row.Cells[4].Value = TranslateValue(mode);
+            row.Cells[10].Value = description;
+            row.Cells[11].Value = details;
+            row.Tag = updated;
+        }
+        ApplyTableFilter();
     }
 
     private static string InterfaceKey(string value) => value.Trim()
@@ -493,6 +607,74 @@ public sealed class NetworkScanControl : UserControl
     {
         public override string ToString() => IpAddress is null ? DeviceName ?? string.Empty
             : string.IsNullOrWhiteSpace(DeviceName) ? IpAddress : $"{DeviceName} ({IpAddress})";
+    }
+
+    private sealed class WriteMemoryProgressDialog : BrandedForm
+    {
+        private readonly Label _message = new()
+        {
+            Dock = DockStyle.Top, Height = 52, Padding = new Padding(12), AutoEllipsis = true
+        };
+        private readonly ProgressBar _progress = new() { Dock = DockStyle.Top, Height = 24 };
+        private readonly ListBox _devices = new() { Dock = DockStyle.Fill, HorizontalScrollbar = true };
+        private readonly Button _close = new() { Dock = DockStyle.Bottom, Height = 36, Enabled = false };
+        private readonly IReadOnlyList<CiscoFilterOption> _targets;
+
+        public WriteMemoryProgressDialog(IReadOnlyList<CiscoFilterOption> targets)
+        {
+            _targets = targets;
+            Text = LocalizationManager.B("Write Memory", "Write Memory");
+            StartPosition = FormStartPosition.CenterParent;
+            Size = new Size(620, Math.Min(500, 190 + targets.Count * 28));
+            MinimumSize = new Size(520, 240);
+            ShowInTaskbar = false;
+            ControlBox = false;
+            _progress.Maximum = targets.Count;
+            _close.Text = LocalizationManager.B("بستن", "Close");
+            _close.Click += (_, _) => Close();
+            foreach (var target in targets)
+                _devices.Items.Add($"○ {target.DeviceName} ({target.IpAddress}) — " +
+                                   LocalizationManager.B("در انتظار", "Waiting"));
+            Controls.Add(_devices);
+            Controls.Add(_progress);
+            Controls.Add(_message);
+            Controls.Add(_close);
+            LocalizationManager.Apply(this);
+        }
+
+        public void MarkRunning(int index, string message)
+        {
+            _message.Text = message;
+            _devices.Items[index] = $"▶ {Target(index)} — " + LocalizationManager.B("در حال اجرا", "Running");
+            _devices.SelectedIndex = index;
+            Refresh();
+        }
+
+        public void MarkSucceeded(int index)
+        {
+            _devices.Items[index] = $"✓ {Target(index)} — " + LocalizationManager.B("ذخیره شد", "Saved");
+            _progress.Value = index + 1;
+            Refresh();
+        }
+
+        public void MarkFailed(int index, string error)
+        {
+            _devices.Items[index] = $"✗ {Target(index)} — " + LocalizationManager.B("ناموفق", "Failed") + $": {error}";
+            _progress.Value = index + 1;
+            Refresh();
+        }
+
+        public void Complete(string message, bool hasFailures)
+        {
+            _message.Text = message;
+            _message.ForeColor = hasFailures ? Color.DarkRed : Color.DarkGreen;
+            _progress.Value = _progress.Maximum;
+            _close.Enabled = true;
+            ControlBox = true;
+            Activate();
+        }
+
+        private string Target(int index) => $"{_targets[index].DeviceName} ({_targets[index].IpAddress})";
     }
     private sealed record ScanSettings(string Cidr, string? DomainName, bool AutoRefreshEnabled = false,
         int RefreshInterval = 30, string RefreshUnit = "Minutes");

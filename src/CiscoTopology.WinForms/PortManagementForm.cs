@@ -4,7 +4,7 @@ using CiscoTopology.Application;
 
 namespace CiscoTopology.WinForms;
 
-internal sealed class PortManagementForm : Form
+internal sealed class PortManagementForm : BrandedForm
 {
     private readonly IPortManagementService _service;
     private readonly PortManagementRequest _request;
@@ -40,6 +40,14 @@ internal sealed class PortManagementForm : Form
     private IReadOnlyCollection<string> _rollbackCommands = [];
     private bool _runningConfigChanged;
     private bool _closingConfirmed;
+    private bool _originalAutoRecoveryEnabled;
+    private int _autoRecoveryIntervalSeconds = 30;
+    private bool? _rollbackAutoRecoveryState;
+    private bool _populatingConfiguration;
+    private bool _configurationEditedByUser;
+    private bool _skipApplyPromptUntilEdited;
+
+    public event Action<PortSnapshot>? SnapshotChanged;
 
     public PortManagementForm(IPortManagementService service, PortManagementRequest request)
     {
@@ -47,13 +55,15 @@ internal sealed class PortManagementForm : Form
         _request = request;
         Text = LocalizationManager.B("مدیریت پورت", "Port management");
         StartPosition = FormStartPosition.CenterParent;
-        Size = new Size(940, 760);
+        Size = new Size(940, 700);
         MinimumSize = new Size(780, 620);
         ShowInTaskbar = false;
         RightToLeft = LocalizationManager.Current.IsRightToLeft ? RightToLeft.Yes : RightToLeft.No;
         RightToLeftLayout = LocalizationManager.Current.IsRightToLeft;
         BuildUi();
+        _tabs.SelectedIndex = 0;
         _mode.SelectedIndexChanged += (_, _) => UpdateConfigurationDependencies();
+        TrackConfigurationEdits();
         Shown += async (_, _) => await LoadSnapshotAsync();
         FormClosing += PortManagementFormClosing;
     }
@@ -65,8 +75,8 @@ internal sealed class PortManagementForm : Form
         Controls.Add(_tabs);
         Controls.Add(_summary);
         Controls.Add(_header);
-        _tabs.TabPages.Add(BuildInformationTab());
         _tabs.TabPages.Add(BuildConfigurationTab());
+        _tabs.TabPages.Add(BuildInformationTab());
         _tabs.TabPages.Add(BuildDiagnosticsTab());
         _tabs.TabPages.Add(BuildSecurityTab());
         _tabs.TabPages.Add(BuildCliTab());
@@ -100,11 +110,23 @@ internal sealed class PortManagementForm : Form
         Add(root, 4, LocalizationManager.B("VLANهای مجاز", "Allowed VLANs"), _allowedVlans, true);
         Add(root, 5, LocalizationManager.B("سرعت", "Speed"), _speed,
             LocalizationManager.B("Duplex", "Duplex"), _duplex);
-        var extras = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true };
+        var extras = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Fill, AutoSize = false, Height = 34, WrapContents = false,
+            FlowDirection = LocalizationManager.Current.IsRightToLeft
+                ? FlowDirection.RightToLeft : FlowDirection.LeftToRight,
+            Padding = new Padding(0, 3, 0, 0)
+        };
         _portFast.Text = "PortFast";
         _bpduGuard.Text = "BPDU Guard";
-        _autoRecovery.Text = LocalizationManager.B("No shutdown خودکار پس از ۱۰ ثانیه", "Auto no shutdown after 10 seconds");
-        extras.Controls.AddRange([new Label { Text = "PoE:", AutoSize = true }, _poe, _portFast, _bpduGuard, _autoRecovery]);
+        UpdateAutoRecoveryLabel();
+        var poeLabel = new Label
+        {
+            Text = LocalizationManager.B("PoE:", "PoE:"), AutoSize = true, Margin = new Padding(3, 7, 3, 3)
+        };
+        extras.Controls.AddRange([poeLabel, _poe, _portFast, _bpduGuard, _autoRecovery]);
+        foreach (Control control in extras.Controls)
+            if (control != poeLabel) control.Margin = new Padding(3, 3, 3, 3);
         root.Controls.Add(extras, 1, 6);
         root.SetColumnSpan(extras, 3);
         var actions = new TableLayoutPanel { Dock = DockStyle.Bottom, Height = 88, ColumnCount = 4, RowCount = 2, Padding = new Padding(4) };
@@ -148,6 +170,8 @@ internal sealed class PortManagementForm : Form
             _cableTest,
             DiagnosticButton(LocalizationManager.B("صفر کردن Counters", "Clear counters"), "ClearCounters", true),
             DiagnosticButton(LocalizationManager.B("رخدادهای پورت", "Port logs"), "PortLogs", false)]);
+        buttons.Controls.Add(DiagnosticButton(LocalizationManager.B("Errdisable recovery", "Errdisable recovery"),
+            "ErrdisableRecovery", false));
         tab.Controls.Add(_diagnosticOutput);
         tab.Controls.Add(buttons);
         var copy = CopyButton(_diagnosticOutput); copy.Dock = DockStyle.Bottom; tab.Controls.Add(copy);
@@ -190,6 +214,11 @@ internal sealed class PortManagementForm : Form
         {
             _snapshot = await _service.LoadAsync(_request);
             Populate(_snapshot);
+            var recovery = await _service.LoadErrdisableRecoveryAsync(_request);
+            _autoRecoveryIntervalSeconds = recovery.MinimumIntervalSeconds;
+            UpdateAutoRecoveryLabel();
+            SetAutoRecoveryState(recovery.Enabled);
+            _configurationEditedByUser = false;
         }
         catch (Exception ex)
         {
@@ -216,6 +245,7 @@ internal sealed class PortManagementForm : Form
         _poe.Enabled = value.SupportsPoe;
         _restartPoe.Enabled = value.SupportsPoe;
         _cableTest.Enabled = value.SupportsCableDiagnostics;
+        _autoRecovery.Enabled = true;
         UpdateConfigurationDependencies();
         UpdatePreview();
     }
@@ -259,18 +289,52 @@ internal sealed class PortManagementForm : Form
 
     private void SetControls(IReadOnlyDictionary<string, string> values)
     {
-        _description.Text = values["description"];
-        _enabled.Checked = values["enabled"] == "true";
-        Select(_mode, values["mode"]);
-        _accessVlan.Text = values["access"];
-        _voiceVlan.Text = values["voice"];
-        _nativeVlan.Text = values["native"];
-        _allowedVlans.Text = values["allowed"];
-        Select(_speed, values["speed"]);
-        Select(_duplex, values["duplex"]);
-        Select(_poe, values["poe"] == "never" ? "Never / Disabled" : "Auto / Enabled");
-        _portFast.Checked = values["portfast"] == "true";
-        _bpduGuard.Checked = values["bpdu"] == "true";
+        _populatingConfiguration = true;
+        try
+        {
+            _description.Text = values["description"];
+            _enabled.Checked = values["enabled"] == "true";
+            Select(_mode, values["mode"]);
+            _accessVlan.Text = values["access"];
+            _voiceVlan.Text = values["voice"];
+            _nativeVlan.Text = values["native"];
+            _allowedVlans.Text = values["allowed"];
+            Select(_speed, values["speed"]);
+            Select(_duplex, values["duplex"]);
+            Select(_poe, values["poe"] == "never" ? "Never / Disabled" : "Auto / Enabled");
+            _portFast.Checked = values["portfast"] == "true";
+            _bpduGuard.Checked = values["bpdu"] == "true";
+            _configurationEditedByUser = false;
+        }
+        finally { _populatingConfiguration = false; }
+    }
+
+    private void TrackConfigurationEdits()
+    {
+        foreach (var textBox in new[] { _description, _accessVlan, _voiceVlan, _nativeVlan, _allowedVlans })
+            textBox.TextChanged += ConfigurationEdited;
+        foreach (var comboBox in new[] { _mode, _speed, _duplex, _poe })
+            comboBox.SelectedIndexChanged += ConfigurationEdited;
+        foreach (var checkBox in new[] { _enabled, _portFast, _bpduGuard, _autoRecovery })
+            checkBox.CheckedChanged += ConfigurationEdited;
+    }
+
+    private void ConfigurationEdited(object? sender, EventArgs e)
+    {
+        if (_populatingConfiguration) return;
+        _configurationEditedByUser = true;
+        _skipApplyPromptUntilEdited = false;
+    }
+
+    private void SetAutoRecoveryState(bool enabled)
+    {
+        _populatingConfiguration = true;
+        try
+        {
+            _originalAutoRecoveryEnabled = enabled;
+            _autoRecovery.Checked = enabled;
+        }
+        finally { _populatingConfiguration = false; }
     }
 
     private IReadOnlyList<string> BuildChanges(IReadOnlyDictionary<string, string> baseline)
@@ -329,8 +393,24 @@ internal sealed class PortManagementForm : Form
     private void UpdatePreview()
     {
         var commands = BuildChanges(_original);
-        _cliPreview.Text = commands.Count == 0 ? LocalizationManager.B("تغییری وجود ندارد.", "No changes.") :
-            $"configure terminal\r\ninterface {_request.InterfaceName}\r\n  {string.Join("\r\n  ", commands)}\r\nend";
+        var globalCommands = BuildErrdisableRecoveryCommands();
+        var sections = new List<string>();
+        if (commands.Count > 0)
+            sections.Add($"configure terminal\r\ninterface {_request.InterfaceName}\r\n  {string.Join("\r\n  ", commands)}\r\nend");
+        if (globalCommands.Count > 0)
+            sections.Add($"configure terminal\r\n  {string.Join("\r\n  ", globalCommands)}\r\nend");
+        _cliPreview.Text = sections.Count == 0 ? LocalizationManager.B("تغییری وجود ندارد.", "No changes.") :
+            string.Join("\r\n\r\n", sections);
+    }
+
+    private IReadOnlyList<string> BuildErrdisableRecoveryCommands()
+    {
+        if (_autoRecovery.Checked == _originalAutoRecoveryEnabled) return [];
+        return _autoRecovery.Checked
+            ? ["errdisable recovery cause link-flap", "errdisable recovery cause udld",
+                "errdisable recovery cause storm-control", $"errdisable recovery interval {_autoRecoveryIntervalSeconds}"]
+            : ["no errdisable recovery cause link-flap", "no errdisable recovery cause udld",
+                "no errdisable recovery cause storm-control", "no errdisable recovery interval"];
     }
 
     private async Task ApplyChangesAsync()
@@ -338,7 +418,8 @@ internal sealed class PortManagementForm : Form
         try
         {
             var commands = BuildChanges(_original);
-            if (commands.Count == 0) { MessageBox.Show(this, LocalizationManager.B("تغییری وجود ندارد.", "No changes.")); return; }
+            var globalCommands = BuildErrdisableRecoveryCommands();
+            if (commands.Count == 0 && globalCommands.Count == 0) { MessageBox.Show(this, LocalizationManager.B("تغییری وجود ندارد.", "No changes.")); return; }
             if (_snapshot?.IsManagementSensitive == true && commands.Any(IsDisruptive))
             {
                 MessageBox.Show(this, LocalizationManager.B("این پورت برای مدیریت حساس تشخیص داده شد؛ تغییر قطع‌کننده مسدود شد.",
@@ -350,15 +431,28 @@ internal sealed class PortManagementForm : Form
                     "Warning: this is a Trunk/Uplink/EtherChannel port. Changes may interrupt network or SSH connectivity.\n\n") : string.Empty;
             var oldCommands = BuildRollback(commands, _original).ToList();
             var diff = string.Join(Environment.NewLine + Environment.NewLine,
-                commands.Select((command, index) => $"- {(index < oldCommands.Count ? oldCommands[index] : "(not configured)")}\n+ {command}"));
+                commands.Select((command, index) => $"- {(index < oldCommands.Count ? oldCommands[index] : "(not configured)")}\n+ {command}")
+                    .Concat(globalCommands.Select(command => $"+ {command}")));
             if (MessageBox.Show(this, warning + diff + "\n\n" + LocalizationManager.B("تغییرات اعمال شوند؟", "Apply these changes?"),
                     LocalizationManager.B("تأیید تغییرات", "Confirm changes"), MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes) return;
             _rollbackCommands = BuildRollback(commands, _original);
+            _rollbackAutoRecoveryState = globalCommands.Count > 0 ? _originalAutoRecoveryEnabled : null;
             SetBusy(true, LocalizationManager.B("در حال اعمال و بررسی مجدد...", "Applying and verifying..."));
-            var result = await _service.ApplyAsync(new(_request, commands));
-            _snapshot = result.VerifiedSnapshot;
-            Populate(_snapshot);
-            _rollback.Enabled = _rollbackCommands.Count > 0;
+            if (commands.Count > 0)
+            {
+                var result = await _service.ApplyAsync(new(_request, commands));
+                _snapshot = result.VerifiedSnapshot;
+                Populate(_snapshot);
+                SnapshotChanged?.Invoke(_snapshot);
+            }
+            if (globalCommands.Count > 0)
+            {
+                var recovery = await _service.ConfigureErrdisableRecoveryAsync(_request, _autoRecovery.Checked);
+                _autoRecoveryIntervalSeconds = recovery.MinimumIntervalSeconds;
+                UpdateAutoRecoveryLabel();
+                SetAutoRecoveryState(recovery.Enabled);
+            }
+            _rollback.Enabled = _rollbackCommands.Count > 0 || _rollbackAutoRecoveryState is not null;
             _runningConfigChanged = true;
             MessageBox.Show(this, LocalizationManager.B("تغییرات اعمال و وضعیت پورت دوباره بررسی شد.",
                 "Changes were applied and the port was verified again."), Text, MessageBoxButtons.OK, MessageBoxIcon.Information);
@@ -369,15 +463,29 @@ internal sealed class PortManagementForm : Form
 
     private async Task RollbackAsync()
     {
-        if (_rollbackCommands.Count == 0) return;
-        if (MessageBox.Show(this, string.Join(Environment.NewLine, _rollbackCommands), LocalizationManager.B("بازگردانی تنظیمات قبلی؟", "Restore previous settings?"), MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes) return;
+        if (_rollbackCommands.Count == 0 && _rollbackAutoRecoveryState is null) return;
+        var rollbackPreview = string.Join(Environment.NewLine, _rollbackCommands.Concat(
+            _rollbackAutoRecoveryState is null ? [] : [$"errdisable recovery = {_rollbackAutoRecoveryState}"]));
+        if (MessageBox.Show(this, rollbackPreview, LocalizationManager.B("بازگردانی تنظیمات قبلی؟", "Restore previous settings?"), MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes) return;
         try
         {
             SetBusy(true, LocalizationManager.B("در حال بازگردانی...", "Rolling back..."));
-            var result = await _service.ApplyAsync(new(_request, _rollbackCommands));
-            _snapshot = result.VerifiedSnapshot;
-            Populate(_snapshot);
+            if (_rollbackCommands.Count > 0)
+            {
+                var result = await _service.ApplyAsync(new(_request, _rollbackCommands));
+                _snapshot = result.VerifiedSnapshot;
+                Populate(_snapshot);
+                SnapshotChanged?.Invoke(_snapshot);
+            }
+            if (_rollbackAutoRecoveryState is bool recoveryState)
+            {
+                var recovery = await _service.ConfigureErrdisableRecoveryAsync(_request, recoveryState);
+                _autoRecoveryIntervalSeconds = recovery.MinimumIntervalSeconds;
+                UpdateAutoRecoveryLabel();
+                SetAutoRecoveryState(recovery.Enabled);
+            }
             _rollbackCommands = [];
+            _rollbackAutoRecoveryState = null;
             _rollback.Enabled = false;
         }
         catch (Exception ex) { HandleError(ex); }
@@ -392,7 +500,8 @@ internal sealed class PortManagementForm : Form
                 "Restart is blocked because this port is management-sensitive."), Text, MessageBoxButtons.OK, MessageBoxIcon.Stop);
             return;
         }
-        if (!ConfirmDisruption(LocalizationManager.B("پورت قطع و دوباره وصل می‌شود.", "The port will be shut down and enabled again."))) return;
+        if (!ConfirmPortOperation(LocalizationManager.B("راه‌اندازی مجدد پورت", "Restart port"),
+                LocalizationManager.B("پورت قطع و دوباره وصل می‌شود.", "The port will be shut down and enabled again."))) return;
         try
         {
             await _service.ApplyAsync(new(_request, ["shutdown"]));
@@ -413,7 +522,7 @@ internal sealed class PortManagementForm : Form
             return;
         }
         var command = enabled ? "no shutdown" : "shutdown";
-        if (!ConfirmDisruption(enabled
+        if (!ConfirmPortOperation(enabled ? "No shutdown" : "Shutdown", enabled
                 ? LocalizationManager.B("پورت فعال می‌شود.", "The port will be enabled.")
                 : LocalizationManager.B("پورت و دستگاه متصل قطع می‌شوند.", "The port and connected device will be disconnected."))) return;
         try
@@ -422,14 +531,8 @@ internal sealed class PortManagementForm : Form
             var result = await _service.ApplyAsync(new(_request, [command]));
             _snapshot = result.VerifiedSnapshot;
             Populate(_snapshot);
+            SnapshotChanged?.Invoke(_snapshot);
             _runningConfigChanged = true;
-            if (!enabled && _autoRecovery.Checked)
-            {
-                await Task.Delay(TimeSpan.FromSeconds(10));
-                result = await _service.ApplyAsync(new(_request, ["no shutdown"]));
-                _snapshot = result.VerifiedSnapshot;
-                Populate(_snapshot);
-            }
         }
         catch (Exception ex) { HandleError(ex); }
         finally { SetBusy(false, string.Empty); }
@@ -437,7 +540,10 @@ internal sealed class PortManagementForm : Form
 
     private async Task RestartPoeAsync()
     {
-        if (_snapshot?.SupportsPoe != true || !ConfirmDisruption(LocalizationManager.B("برق PoE دستگاه متصل موقتاً قطع می‌شود.", "PoE power to the connected device will be interrupted."))) return;
+        if (_snapshot?.SupportsPoe != true || !ConfirmPortOperation(
+                LocalizationManager.B("راه‌اندازی مجدد PoE", "Restart PoE"),
+                LocalizationManager.B("برق PoE دستگاه متصل موقتاً قطع می‌شود.",
+                    "PoE power to the connected device will be interrupted."))) return;
         try
         {
             await _service.ApplyAsync(new(_request, ["power inline never"]));
@@ -451,7 +557,13 @@ internal sealed class PortManagementForm : Form
     private async Task SaveAsync()
     {
         if (MessageBox.Show(this, LocalizationManager.B("تنظیمات جاری در Startup Config ذخیره شود؟", "Save running configuration to Startup Config?"), Text, MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
-        try { await _service.SaveConfigurationAsync(_request); _runningConfigChanged = false; MessageBox.Show(this, LocalizationManager.B("تنظیمات ذخیره شد.", "Configuration was saved.")); }
+        try
+        {
+            await _service.SaveConfigurationAsync(_request);
+            _runningConfigChanged = false;
+            _skipApplyPromptUntilEdited = !_configurationEditedByUser;
+            MessageBox.Show(this, LocalizationManager.B("تنظیمات ذخیره شد.", "Configuration was saved."));
+        }
         catch (Exception ex) { HandleError(ex); }
     }
 
@@ -494,9 +606,11 @@ internal sealed class PortManagementForm : Form
     {
         if (_closingConfirmed) return;
         IReadOnlyList<string> pending;
-        try { pending = BuildChanges(_original); }
+        if (_skipApplyPromptUntilEdited) pending = [];
+        else try { pending = BuildChanges(_original); }
         catch { pending = []; }
-        if (pending.Count > 0)
+        var pendingRecovery = !_skipApplyPromptUntilEdited && _autoRecovery.Checked != _originalAutoRecoveryEnabled;
+        if (pending.Count > 0 || pendingRecovery)
         {
             var answer = MessageBox.Show(this, LocalizationManager.B("تغییرات فرم اعمال نشده‌اند. برای اعمال آن‌ها Yes و برای خروج بدون اعمال No را بزنید.",
                 "Form changes have not been applied. Choose Yes to apply or No to close without applying."),
@@ -504,7 +618,12 @@ internal sealed class PortManagementForm : Form
             if (answer == DialogResult.Cancel) { e.Cancel = true; return; }
             if (answer == DialogResult.Yes)
             {
-                try { _service.ApplyAsync(new(_request, pending)).GetAwaiter().GetResult(); _runningConfigChanged = true; }
+                try
+                {
+                    if (pending.Count > 0) _service.ApplyAsync(new(_request, pending)).GetAwaiter().GetResult();
+                    if (pendingRecovery) _service.ConfigureErrdisableRecoveryAsync(_request, _autoRecovery.Checked).GetAwaiter().GetResult();
+                    _runningConfigChanged = true;
+                }
                 catch (Exception ex) { HandleError(ex); e.Cancel = true; return; }
             }
         }
@@ -541,6 +660,13 @@ internal sealed class PortManagementForm : Form
     }
 
     private static bool IsDisruptive(string command) => command == "shutdown" || command.StartsWith("switchport ") || command.StartsWith("power inline never");
+    private void UpdateAutoRecoveryLabel() => _autoRecovery.Text = string.Format(
+        LocalizationManager.B("Cisco errdisable recovery ({0} ثانیه)", "Cisco errdisable recovery ({0} seconds)"),
+        _autoRecoveryIntervalSeconds);
+    private bool ConfirmPortOperation(string operation, string message) => MessageBox.Show(this,
+        $"{operation}\n\n{message}\n\n" + LocalizationManager.B("آیا مطمئن هستید؟", "Are you sure?"),
+        LocalizationManager.B("تأیید عملیات", "Confirm operation"), MessageBoxButtons.YesNo,
+        MessageBoxIcon.Warning) == DialogResult.Yes;
     private bool ConfirmDisruption(string message) => MessageBox.Show(this, message + "\n\n" + LocalizationManager.B("ادامه می‌دهید؟", "Continue?"), Text, MessageBoxButtons.YesNo, MessageBoxIcon.Warning) == DialogResult.Yes;
     private void HandleError(Exception ex) { RemoteErrorReporter.Capture(ex, "PortManagement", "Error"); MessageBox.Show(this, ex.Message, Text, MessageBoxButtons.OK, MessageBoxIcon.Error); }
     private void SetBusy(bool busy, string status) { UseWaitCursor = busy; _tabs.Enabled = !busy; _summary.Text = status.Length == 0 && _snapshot is not null ? _summary.Text : status; }
