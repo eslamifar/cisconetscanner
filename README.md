@@ -7,7 +7,7 @@
 Cisco Network Scanner is a Windows desktop application for discovering Cisco switches, validating SSH access,
 building a persistent MAC address inventory, and locating a client device on the most likely physical switch port.
 
-Current stable version: **1.0.5**
+Current stable version: **1.0.6**
 
 ## Features
 
@@ -17,6 +17,8 @@ Current stable version: **1.0.5**
 - Provides guarded switch-port management for configuration, diagnostics, security review, PoE, cable testing,
   controlled restarts, rollback, and direct CLI commands.
 - Configures and diagnoses Cisco errdisable recovery using limits reported by each device.
+- Scans all TCP ports on a located client, identifies registered services, reads available service details, and
+  resolves the network-interface manufacturer from its MAC address.
 - Draws a CDP-based Cisco topology map with the most-connected switch centered and local/remote port labels.
 - Resolves EtherChannel members in topology links and supports manually repositioning devices for clearer maps.
 - Accepts a computer name, IPv4 address, or MAC address as the search target.
@@ -25,8 +27,10 @@ Current stable version: **1.0.5**
 - Uses MAC tables, ARP, Device Tracking, DHCP Snooping, authentication sessions, CDP, and LLDP evidence.
 - Distinguishes likely endpoint ports from inter-switch paths and reports confidence and evidence.
 - Scans one or more IPv4 CIDR ranges and inspects connected switch ports for endpoints outside those ranges.
+- Falls back to SNMP sysName and HTTP device information when reverse DNS cannot identify a scanned endpoint.
 - Supports scheduled automatic network scans while the application remains open.
 - Filters network-scan results by free text and by a specific Cisco device.
+- Audits access ports whose PortFast or errdisable-recovery protection is not enabled.
 - Saves running configuration on one selected Cisco device or all discovered devices with per-device progress.
 - Exports a persistent Excel workbook with a History sheet that records device changes.
 - Includes switch-port summaries, descriptions, operational details, and their changes in Excel reports.

@@ -1,11 +1,15 @@
 using System.Text;
 using System.Text.RegularExpressions;
+using System.Collections.Concurrent;
+using System.Net;
+using System.Net.Sockets;
 using CiscoTopology.Application;
 
 namespace CiscoTopology.WinForms;
 
 internal sealed class PortManagementForm : BrandedForm
 {
+    private static readonly HttpClient RegistryClient = new() { Timeout = TimeSpan.FromSeconds(20) };
     private readonly IPortManagementService _service;
     private readonly PortManagementRequest _request;
     private readonly Label _header = new() { Dock = DockStyle.Top, Height = 58, TextAlign = ContentAlignment.MiddleCenter };
@@ -17,12 +21,19 @@ internal sealed class PortManagementForm : BrandedForm
     private readonly TextBox _cliPreview = RawBox();
     private readonly TextBox _cliInput = new() { Dock = DockStyle.Top, Multiline = true, Height = 90, Font = new Font("Consolas", 9F), RightToLeft = RightToLeft.No };
     private readonly TextBox _cliOutput = RawBox();
+    private readonly DataGridView _portsGrid = new();
+    private readonly Label _portsTarget = new() { AutoSize = true, Padding = new Padding(6, 8, 6, 0) };
+    private readonly Label _manufacturer = new() { AutoSize = true, Padding = new Padding(6, 8, 6, 0) };
+    private readonly ProgressBar _portsProgress = new() { Width = 180, Height = 24, Maximum = 65535 };
+    private readonly Button _scanPorts = new() { AutoSize = true, MinimumSize = new Size(110, 32) };
+    private readonly Button _cancelPorts = new() { AutoSize = true, MinimumSize = new Size(90, 32), Enabled = false };
+    private CancellationTokenSource? _portScanCancellation;
     private readonly TextBox _description = new() { Dock = DockStyle.Fill };
     private readonly CheckBox _enabled = new() { AutoSize = true };
     private readonly ComboBox _mode = Choice("Access", "Trunk", "Routed");
-    private readonly TextBox _accessVlan = new() { Dock = DockStyle.Fill };
-    private readonly TextBox _voiceVlan = new() { Dock = DockStyle.Fill };
-    private readonly TextBox _nativeVlan = new() { Dock = DockStyle.Fill };
+    private readonly ComboBox _accessVlan = VlanChoice();
+    private readonly ComboBox _voiceVlan = VlanChoice();
+    private readonly ComboBox _nativeVlan = VlanChoice();
     private readonly TextBox _allowedVlans = new() { Dock = DockStyle.Fill };
     private readonly ComboBox _speed = Choice("auto", "10", "100", "1000", "10000");
     private readonly ComboBox _duplex = Choice("auto", "full", "half");
@@ -78,6 +89,7 @@ internal sealed class PortManagementForm : BrandedForm
         _tabs.TabPages.Add(BuildConfigurationTab());
         _tabs.TabPages.Add(BuildInformationTab());
         _tabs.TabPages.Add(BuildDiagnosticsTab());
+        _tabs.TabPages.Add(BuildPortsTab());
         _tabs.TabPages.Add(BuildSecurityTab());
         _tabs.TabPages.Add(BuildCliTab());
     }
@@ -100,7 +112,7 @@ internal sealed class PortManagementForm : BrandedForm
         root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
         root.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
-        Add(root, 0, LocalizationManager.B("توضیحات", "Description"), _description, true);
+        Add(root, 0, LocalizationManager.B("شرح", "Description"), _description, true);
         _enabled.Text = LocalizationManager.B("فعال", "Enabled");
         Add(root, 1, LocalizationManager.B("وضعیت مدیریتی", "Administrative status"), _enabled, true);
         Add(root, 2, LocalizationManager.B("حالت پورت", "Port mode"), _mode,
@@ -190,6 +202,36 @@ internal sealed class PortManagementForm : BrandedForm
         return tab;
     }
 
+    private TabPage BuildPortsTab()
+    {
+        var tab = new TabPage(LocalizationManager.B("پورت‌ها", "Ports"));
+        var toolbar = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 46, WrapContents = false };
+        _portsTarget.Text = string.IsNullOrWhiteSpace(_request.ClientIpAddress)
+            ? LocalizationManager.B("IP دستگاه متصل مشخص نیست.", "The connected device IP is unknown.")
+            : $"IP: {_request.ClientIpAddress}";
+        _manufacturer.Text = LocalizationManager.B("سازنده: نامشخص", "Manufacturer: Unknown");
+        _scanPorts.Text = LocalizationManager.B("اسکن همه پورت‌ها", "Scan all ports");
+        _cancelPorts.Text = LocalizationManager.B("لغو", "Cancel");
+        _scanPorts.Enabled = IPAddress.TryParse(_request.ClientIpAddress, out _);
+        _scanPorts.Click += async (_, _) => await ScanClientPortsAsync();
+        _cancelPorts.Click += (_, _) => _portScanCancellation?.Cancel();
+        toolbar.Controls.AddRange([_portsTarget, _manufacturer, _scanPorts, _cancelPorts, _portsProgress]);
+        foreach (Control control in toolbar.Controls) control.Margin = new Padding(5);
+        _portsGrid.Dock = DockStyle.Fill;
+        _portsGrid.ReadOnly = true;
+        _portsGrid.AllowUserToAddRows = false;
+        _portsGrid.AllowUserToDeleteRows = false;
+        _portsGrid.RowHeadersVisible = false;
+        _portsGrid.AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill;
+        _portsGrid.Columns.Add("Port", LocalizationManager.B("پورت", "Port"));
+        _portsGrid.Columns.Add("Service", LocalizationManager.B("سرویس", "Service"));
+        _portsGrid.Columns.Add("Description", LocalizationManager.B("کاربرد", "Purpose"));
+        _portsGrid.Columns.Add("Details", LocalizationManager.B("جزئیات", "Details"));
+        tab.Controls.Add(_portsGrid);
+        tab.Controls.Add(toolbar);
+        return tab;
+    }
+
     private TabPage BuildCliTab()
     {
         var tab = new TabPage("CLI");
@@ -239,6 +281,7 @@ internal sealed class PortManagementForm : BrandedForm
             ("Port security", value.PortSecurity), ("Logs", value.Logs), ("EtherChannel", value.EtherChannel));
         _securityOutput.Text = Sections(("Port security", value.PortSecurity), ("STP", value.SpanningTree));
         _original = ParseSettings(value);
+        PopulateVlanChoices(value.DefinedVlans ?? [], _original);
         SetControls(_original);
         _mode.Enabled = _accessVlan.Enabled = _voiceVlan.Enabled = _nativeVlan.Enabled =
             _allowedVlans.Enabled = value.SupportsSwitchport;
@@ -295,9 +338,9 @@ internal sealed class PortManagementForm : BrandedForm
             _description.Text = values["description"];
             _enabled.Checked = values["enabled"] == "true";
             Select(_mode, values["mode"]);
-            _accessVlan.Text = values["access"];
-            _voiceVlan.Text = values["voice"];
-            _nativeVlan.Text = values["native"];
+            SelectExact(_accessVlan, values["access"]);
+            SelectExact(_voiceVlan, values["voice"]);
+            SelectExact(_nativeVlan, values["native"]);
             _allowedVlans.Text = values["allowed"];
             Select(_speed, values["speed"]);
             Select(_duplex, values["duplex"]);
@@ -311,9 +354,9 @@ internal sealed class PortManagementForm : BrandedForm
 
     private void TrackConfigurationEdits()
     {
-        foreach (var textBox in new[] { _description, _accessVlan, _voiceVlan, _nativeVlan, _allowedVlans })
+        foreach (var textBox in new[] { _description, _allowedVlans })
             textBox.TextChanged += ConfigurationEdited;
-        foreach (var comboBox in new[] { _mode, _speed, _duplex, _poe })
+        foreach (var comboBox in new[] { _mode, _accessVlan, _voiceVlan, _nativeVlan, _speed, _duplex, _poe })
             comboBox.SelectedIndexChanged += ConfigurationEdited;
         foreach (var checkBox in new[] { _enabled, _portFast, _bpduGuard, _autoRecovery })
             checkBox.CheckedChanged += ConfigurationEdited;
@@ -386,7 +429,7 @@ internal sealed class PortManagementForm : BrandedForm
 
     private void PreviewChanges()
     {
-        try { UpdatePreview(); _tabs.SelectedIndex = 4; }
+        try { UpdatePreview(); _tabs.SelectedIndex = 5; }
         catch (Exception ex) { MessageBox.Show(this, ex.Message, Text, MessageBoxButtons.OK, MessageBoxIcon.Warning); }
     }
 
@@ -554,6 +597,178 @@ internal sealed class PortManagementForm : BrandedForm
         catch (Exception ex) { HandleError(ex); }
     }
 
+    private async Task ScanClientPortsAsync()
+    {
+        if (!IPAddress.TryParse(_request.ClientIpAddress, out var address)) return;
+        _portScanCancellation?.Cancel();
+        _portScanCancellation?.Dispose();
+        _portScanCancellation = new CancellationTokenSource();
+        var token = _portScanCancellation.Token;
+        _scanPorts.Enabled = false;
+        _cancelPorts.Enabled = true;
+        _portsGrid.Rows.Clear();
+        _portsProgress.Value = 0;
+        try
+        {
+            var serviceTask = LoadServiceRegistryAsync(token);
+            var manufacturerTask = ResolveManufacturerAsync(_request.ClientMacAddress, token);
+            var openPorts = new ConcurrentBag<int>();
+            var completed = 0;
+            IProgress<int> progress = new Progress<int>(value => _portsProgress.Value = Math.Min(65535, value));
+            await Parallel.ForEachAsync(Enumerable.Range(1, 65535), new ParallelOptions
+            {
+                MaxDegreeOfParallelism = 384, CancellationToken = token
+            }, async (port, cancellation) =>
+            {
+                using var socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+                try
+                {
+                    using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+                    timeout.CancelAfter(TimeSpan.FromMilliseconds(250));
+                    await socket.ConnectAsync(address, port, timeout.Token);
+                    if (socket.Connected) openPorts.Add(port);
+                }
+                catch (Exception ex) when (ex is SocketException or OperationCanceledException) { }
+                var current = Interlocked.Increment(ref completed);
+                if (current % 256 == 0 || current == 65535) progress.Report(current);
+            });
+            var services = await serviceTask;
+            var manufacturer = await manufacturerTask;
+            _manufacturer.Text = LocalizationManager.B("سازنده: ", "Manufacturer: ") +
+                                 (manufacturer == "Unknown"
+                                     ? LocalizationManager.B("نامشخص", "Unknown")
+                                     : manufacturer);
+            var ordered = openPorts.OrderBy(port => port).ToList();
+            foreach (var port in ordered)
+            {
+                token.ThrowIfCancellationRequested();
+                services.TryGetValue(port, out var service);
+                var details = await ReadServiceDetailsAsync(address, port, token);
+                _portsGrid.Rows.Add(port, service.Name ?? LocalizationManager.B("نامشخص", "Unknown"),
+                    service.Description ?? string.Empty, details);
+            }
+            _portsTarget.Text = string.Format(LocalizationManager.B(
+                "IP: {0} — {1} پورت TCP باز", "IP: {0} — {1} open TCP port(s)"), address, ordered.Count);
+        }
+        catch (OperationCanceledException)
+        {
+            _portsTarget.Text = LocalizationManager.B("اسکن پورت لغو شد.", "Port scan was cancelled.");
+        }
+        catch (Exception ex) { HandleError(ex); }
+        finally
+        {
+            _scanPorts.Enabled = true;
+            _cancelPorts.Enabled = false;
+        }
+    }
+
+    private static async Task<Dictionary<int, (string? Name, string? Description)>> LoadServiceRegistryAsync(
+        CancellationToken token)
+    {
+        var path = await GetCachedRegistryAsync("iana-services.csv",
+            "https://www.iana.org/assignments/service-names-port-numbers/service-names-port-numbers.csv", token);
+        var result = new Dictionary<int, (string?, string?)>();
+        if (path is not null)
+            foreach (var line in File.ReadLines(path).Skip(1))
+            {
+                var fields = ParseCsvLine(line);
+                if (fields.Count < 4 || !fields[2].Equals("tcp", StringComparison.OrdinalIgnoreCase) ||
+                    !int.TryParse(fields[1], out var port) || result.ContainsKey(port)) continue;
+                result[port] = (fields[0], fields[3]);
+            }
+        foreach (var item in new[]
+                 {
+                     (80, "http", "World Wide Web HTTP"), (443, "https", "HTTP over TLS"),
+                     (22, "ssh", "Secure Shell"), (3389, "ms-wbt-server", "Remote Desktop"),
+                     (515, "printer", "Line Printer Daemon"), (631, "ipp", "Internet Printing Protocol"),
+                     (902, "vmware-auth", "VMware authentication service")
+                 })
+            result.TryAdd(item.Item1, (item.Item2, item.Item3));
+        return result;
+    }
+
+    private static async Task<string> ResolveManufacturerAsync(string? macAddress, CancellationToken token)
+    {
+        var prefix = new string((macAddress ?? string.Empty).Where(Uri.IsHexDigit).Take(6)
+            .Select(char.ToUpperInvariant).ToArray());
+        if (prefix.Length != 6) return "Unknown";
+        var path = await GetCachedRegistryAsync("ieee-oui.csv", "https://standards-oui.ieee.org/oui/oui.csv", token);
+        if (path is null) return "Unknown";
+        foreach (var line in File.ReadLines(path).Skip(1))
+        {
+            var fields = ParseCsvLine(line);
+            if (fields.Count >= 3 && fields[1].Replace("-", string.Empty).Equals(prefix,
+                    StringComparison.OrdinalIgnoreCase)) return fields[2];
+        }
+        return "Unknown";
+    }
+
+    private static async Task<string?> GetCachedRegistryAsync(string fileName, string url, CancellationToken token)
+    {
+        var directory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "CiscoTopology", "Registries");
+        Directory.CreateDirectory(directory);
+        var path = Path.Combine(directory, fileName);
+        if (File.Exists(path) && File.GetLastWriteTimeUtc(path) > DateTime.UtcNow.AddDays(-30)) return path;
+        try
+        {
+            var content = await RegistryClient.GetByteArrayAsync(url, token);
+            await File.WriteAllBytesAsync(path, content, token);
+            return path;
+        }
+        catch when (File.Exists(path)) { return path; }
+        catch { return null; }
+    }
+
+    private static List<string> ParseCsvLine(string line)
+    {
+        var fields = new List<string>();
+        var value = new StringBuilder();
+        var quoted = false;
+        for (var index = 0; index < line.Length; index++)
+        {
+            var character = line[index];
+            if (character == '"' && quoted && index + 1 < line.Length && line[index + 1] == '"')
+            { value.Append('"'); index++; }
+            else if (character == '"') quoted = !quoted;
+            else if (character == ',' && !quoted) { fields.Add(value.ToString()); value.Clear(); }
+            else value.Append(character);
+        }
+        fields.Add(value.ToString());
+        return fields;
+    }
+
+    private static async Task<string> ReadServiceDetailsAsync(IPAddress address, int port, CancellationToken token)
+    {
+        if (port is 80 or 8080 or 8000 or 443 or 8443)
+        {
+            try
+            {
+                var scheme = port is 443 or 8443 ? "https" : "http";
+                using var handler = new HttpClientHandler
+                { ServerCertificateCustomValidationCallback = HttpClientHandler.DangerousAcceptAnyServerCertificateValidator };
+                using var client = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(2) };
+                using var response = await client.GetAsync($"{scheme}://{address}:{port}/", token);
+                var server = response.Headers.Server.ToString();
+                var body = await response.Content.ReadAsStringAsync(token);
+                var title = Regex.Match(body, @"(?is)<title[^>]*>(.*?)</title>").Groups[1].Value.Trim();
+                return string.Join(" | ", new[] { server, WebUtility.HtmlDecode(title) }.Where(x => !string.IsNullOrWhiteSpace(x)));
+            }
+            catch { }
+        }
+        try
+        {
+            using var client = new TcpClient();
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+            timeout.CancelAfter(TimeSpan.FromMilliseconds(700));
+            await client.ConnectAsync(address, port, timeout.Token);
+            var buffer = new byte[512];
+            var count = await client.GetStream().ReadAsync(buffer, timeout.Token);
+            return Regex.Replace(Encoding.ASCII.GetString(buffer, 0, count), @"\s+", " ").Trim();
+        }
+        catch { return string.Empty; }
+    }
+
     private async Task SaveAsync()
     {
         if (MessageBox.Show(this, LocalizationManager.B("تنظیمات جاری در Startup Config ذخیره شود؟", "Save running configuration to Startup Config?"), Text, MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
@@ -604,6 +819,7 @@ internal sealed class PortManagementForm : BrandedForm
 
     private void PortManagementFormClosing(object? sender, FormClosingEventArgs e)
     {
+        _portScanCancellation?.Cancel();
         if (_closingConfirmed) return;
         IReadOnlyList<string> pending;
         if (_skipApplyPromptUntilEdited) pending = [];
@@ -635,6 +851,16 @@ internal sealed class PortManagementForm : BrandedForm
             catch (Exception ex) { HandleError(ex); e.Cancel = true; return; }
         }
         _closingConfirmed = true;
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+        {
+            _portScanCancellation?.Cancel();
+            _portScanCancellation?.Dispose();
+        }
+        base.Dispose(disposing);
     }
 
     private static IReadOnlyCollection<string> BuildRollback(IEnumerable<string> commands, IReadOnlyDictionary<string, string> old)
@@ -677,8 +903,40 @@ internal sealed class PortManagementForm : BrandedForm
         if (source.TextLength > 0) Clipboard.SetText(source.Text);
     });
     private static ComboBox Choice(params string[] values) { var box = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Dock = DockStyle.Fill }; box.Items.AddRange(values); box.SelectedIndex = 0; return box; }
+    private static ComboBox VlanChoice() => new()
+    {
+        DropDownStyle = ComboBoxStyle.DropDownList, Dock = DockStyle.Fill,
+        IntegralHeight = false, DropDownHeight = 240
+    };
+    private void PopulateVlanChoices(IReadOnlyCollection<int> definedVlans,
+        IReadOnlyDictionary<string, string> current)
+    {
+        var vlans = definedVlans.Where(vlan => vlan is >= 1 and <= 4094).ToHashSet();
+        foreach (var key in new[] { "access", "voice", "native" })
+            if (int.TryParse(current[key], out var configuredVlan) && configuredVlan is >= 1 and <= 4094)
+                vlans.Add(configuredVlan);
+        var values = vlans.OrderBy(vlan => vlan).Select(vlan => vlan.ToString()).Cast<object>().ToArray();
+        foreach (var combo in new[] { _accessVlan, _nativeVlan })
+        {
+            combo.BeginUpdate();
+            combo.Items.Clear();
+            combo.Items.AddRange(values);
+            combo.EndUpdate();
+        }
+        _voiceVlan.BeginUpdate();
+        _voiceVlan.Items.Clear();
+        _voiceVlan.Items.Add("none");
+        _voiceVlan.Items.AddRange(values);
+        _voiceVlan.EndUpdate();
+    }
     private static Button Button(string text, EventHandler click) { var button = new Button { Text = text, AutoSize = true, MinimumSize = new Size(120, 34), Margin = new Padding(5) }; button.Click += click; return button; }
     private static void Select(ComboBox box, string value) { var index = box.Items.Cast<object>().Select(x => x.ToString()).ToList().FindIndex(x => x?.Contains(value, StringComparison.OrdinalIgnoreCase) == true); box.SelectedIndex = index < 0 ? 0 : index; }
+    private static void SelectExact(ComboBox box, string value)
+    {
+        var index = box.Items.Cast<object>().Select(item => item.ToString()).ToList()
+            .FindIndex(item => string.Equals(item, value, StringComparison.OrdinalIgnoreCase));
+        box.SelectedIndex = index;
+    }
     private static void Add(TableLayoutPanel panel, int row, string label, Control control, bool span)
     {
         panel.Controls.Add(new Label { Text = label, AutoSize = true, Anchor = AnchorStyles.Left }, 0, row);

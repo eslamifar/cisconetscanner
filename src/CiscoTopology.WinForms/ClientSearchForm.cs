@@ -320,7 +320,7 @@ public sealed class ClientSearchForm : BrandedForm
             link.SourceIpAddress.Equals(result.DeviceIpAddress, StringComparison.OrdinalIgnoreCase) &&
             InterfaceKey(link.SourceInterface) == InterfaceKey(result.InterfaceName));
         var request = new PortManagementRequest(result.DeviceIpAddress, result.DeviceName, result.InterfaceName,
-            _connection.SshPort, _connection.Credential, knownUplink);
+            _connection.SshPort, _connection.Credential, knownUplink, result.IpAddress, result.MacAddress);
         using var dialog = new PortManagementForm(_portManagementService, request);
         dialog.SnapshotChanged += snapshot => UpdateResultRow(e.RowIndex, snapshot);
         dialog.ShowDialog(this);

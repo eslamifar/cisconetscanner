@@ -2,6 +2,8 @@ using System.Collections.Concurrent;
 using System.Net;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
+using System.Text;
+using System.Text.RegularExpressions;
 using CiscoTopology.Application;
 using ClosedXML.Excel;
 using Microsoft.Extensions.Logging;
@@ -13,6 +15,11 @@ public sealed class NetworkScanService(
     IDeviceCredentialStore credentialStore,
     IMacInventoryRepository macInventory) : INetworkScanService
 {
+    private static readonly HttpClient DeviceNameHttpClient = new(new HttpClientHandler
+    {
+        ServerCertificateCustomValidationCallback = HttpClientHandler.DangerousAcceptAnyServerCertificateValidator
+    }) { Timeout = TimeSpan.FromSeconds(2) };
+
     public void ClearStoredData() => macInventory.Clear();
     public async Task<NetworkScanResult> ScanAsync(
         NetworkScanCommand command,
@@ -175,12 +182,20 @@ public sealed class NetworkScanService(
                 var statusOutput = TryRun(session, "show interfaces status");
                 var descriptions = ParseInterfaceDescriptions(TryRun(session, "show interfaces description"));
                 var switchportDetails = ParseSwitchportDetails(TryRun(session, "show interfaces switchport"));
+                var portFastDefaultEnabled = TryRun(session,
+                    "show running-config | include ^spanning-tree portfast default")
+                    .Contains("spanning-tree portfast default", StringComparison.OrdinalIgnoreCase);
+                var portFastStates = ParsePortFastStates(
+                    TryRun(session, "show running-config | section ^interface"), portFastDefaultEnabled);
+                var errdisableRecoveryEnabled = IsErrdisableRecoveryEnabled(TryRun(session, "show errdisable recovery"));
                 var allPorts = ParseInterfaceStatuses(statusOutput).Select(port => port with
                 {
                     Description = descriptions.GetValueOrDefault(InterfaceKey(port.InterfaceName), port.Description),
                     PortDetails = CombineDetails(
                         $"Status={port.Status}; Duplex={port.Duplex}; Speed={port.Speed}; Type={port.MediaType}",
-                        switchportDetails.GetValueOrDefault(InterfaceKey(port.InterfaceName)))
+                        switchportDetails.GetValueOrDefault(InterfaceKey(port.InterfaceName)),
+                        $"PortFast={(portFastStates.GetValueOrDefault(InterfaceKey(port.InterfaceName)) ? "Enabled" : "Disabled")}",
+                        $"ErrDisableRecovery={(errdisableRecoveryEnabled ? "Enabled" : "Disabled")}")
                 }).ToList();
                 logger.LogInformation("Port inventory read from {DeviceIp} ({DeviceName}): {PortCount} ports.",
                     deviceIp, hostname, allPorts.Count);
@@ -282,6 +297,35 @@ public sealed class NetworkScanService(
     private static string CombineDetails(params string?[] values) =>
         string.Join("; ", values.Where(value => !string.IsNullOrWhiteSpace(value)));
 
+    private static IReadOnlyDictionary<string, bool> ParsePortFastStates(string output, bool defaultEnabled)
+    {
+        var result = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+        string? interfaceName = null;
+        foreach (var rawLine in output.Replace("\r", string.Empty).Split('\n'))
+        {
+            var line = rawLine.Trim();
+            if (line.StartsWith("interface ", StringComparison.OrdinalIgnoreCase))
+            {
+                interfaceName = line["interface ".Length..].Trim();
+                result[InterfaceKey(interfaceName)] = defaultEnabled;
+                continue;
+            }
+            if (interfaceName is null) continue;
+            if (System.Text.RegularExpressions.Regex.IsMatch(line,
+                    @"^spanning-tree portfast(?:\s+edge)?$", System.Text.RegularExpressions.RegexOptions.IgnoreCase))
+                result[InterfaceKey(interfaceName)] = true;
+            else if (line.Equals("spanning-tree portfast disable", StringComparison.OrdinalIgnoreCase) ||
+                     line.Equals("no spanning-tree portfast", StringComparison.OrdinalIgnoreCase))
+                result[InterfaceKey(interfaceName)] = false;
+        }
+        return result;
+    }
+
+    private static bool IsErrdisableRecoveryEnabled(string output) =>
+        new[] { "link-flap", "udld", "storm-control" }.All(cause =>
+            System.Text.RegularExpressions.Regex.IsMatch(output,
+                $@"(?im)^\s*{System.Text.RegularExpressions.Regex.Escape(cause)}\s+.*\bEnabled\b"));
+
     private static IReadOnlyDictionary<string, string> ParseInterfaceDescriptions(string output)
     {
         var result = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -338,6 +382,7 @@ public sealed class NetworkScanService(
         await Parallel.ForEachAsync(addresses, new ParallelOptions { MaxDegreeOfParallelism = 32, CancellationToken = cancellationToken },
             async (ip, token) =>
             {
+                string? resolvedName = null;
                 try
                 {
                     var host = await Dns.GetHostEntryAsync(ip, token);
@@ -347,11 +392,87 @@ public sealed class NetworkScanService(
                         var suffix = "." + domainName.Trim().Trim('.');
                         if (name.EndsWith(suffix, StringComparison.OrdinalIgnoreCase)) name = name[..^suffix.Length];
                     }
-                    if (!string.IsNullOrWhiteSpace(name)) result[ip] = name;
+                    if (!string.IsNullOrWhiteSpace(name) && !IPAddress.TryParse(name, out _)) resolvedName = name;
                 }
                 catch (SocketException) { }
+                resolvedName ??= await TryResolveSnmpNameAsync(ip, token);
+                resolvedName ??= await TryResolveHttpNameAsync(ip, token);
+                if (!string.IsNullOrWhiteSpace(resolvedName)) result[ip] = resolvedName;
             });
         return new(result, StringComparer.OrdinalIgnoreCase);
+    }
+
+    private static async Task<string?> TryResolveSnmpNameAsync(string ip, CancellationToken cancellationToken)
+    {
+        // SNMPv1 GET for sysName.0 using the standard read-only community used by many printers.
+        byte[] request =
+        [
+            0x30, 0x29, 0x02, 0x01, 0x00, 0x04, 0x06, 0x70, 0x75, 0x62, 0x6c, 0x69, 0x63,
+            0xa0, 0x1c, 0x02, 0x04, 0x00, 0x00, 0x00, 0x01, 0x02, 0x01, 0x00, 0x02, 0x01,
+            0x00, 0x30, 0x0e, 0x30, 0x0c, 0x06, 0x08, 0x2b, 0x06, 0x01, 0x02, 0x01, 0x01,
+            0x05, 0x00, 0x05, 0x00
+        ];
+        try
+        {
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            timeout.CancelAfter(TimeSpan.FromMilliseconds(900));
+            using var udp = new UdpClient();
+            udp.Connect(ip, 161);
+            await udp.SendAsync(request, timeout.Token);
+            var response = await udp.ReceiveAsync(timeout.Token);
+            return ParseSnmpSysName(response.Buffer);
+        }
+        catch (Exception ex) when (ex is SocketException or OperationCanceledException) { return null; }
+    }
+
+    private static string? ParseSnmpSysName(byte[] response)
+    {
+        byte[] oid = [0x06, 0x08, 0x2b, 0x06, 0x01, 0x02, 0x01, 0x01, 0x05, 0x00];
+        var index = response.AsSpan().IndexOf(oid);
+        if (index < 0) return null;
+        index += oid.Length;
+        if (index + 2 > response.Length || response[index++] is not (0x04 or 0x13 or 0x16)) return null;
+        var length = response[index++];
+        if ((length & 0x80) != 0)
+        {
+            var count = length & 0x7f;
+            if (count is < 1 or > 2 || index + count > response.Length) return null;
+            length = 0;
+            for (var offset = 0; offset < count; offset++) length = (byte)((length << 8) | response[index++]);
+        }
+        if (length == 0 || index + length > response.Length) return null;
+        return NormalizeDiscoveredName(Encoding.UTF8.GetString(response, index, length));
+    }
+
+    private static async Task<string?> TryResolveHttpNameAsync(string ip, CancellationToken cancellationToken)
+    {
+        try
+        {
+            using var response = await DeviceNameHttpClient.GetAsync($"http://{ip}/",
+                HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+            await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
+            var buffer = new byte[65536];
+            var count = await stream.ReadAsync(buffer, cancellationToken);
+            var html = Encoding.UTF8.GetString(buffer, 0, count);
+            var explicitName = Regex.Match(html,
+                @"(?is)(?:host\s*name|hostname|device\s*name)\s*[:=</td>\""']+\s*(?<name>[A-Za-z][A-Za-z0-9._-]{2,63})");
+            if (explicitName.Success) return NormalizeDiscoveredName(explicitName.Groups["name"].Value);
+            var deviceName = Regex.Match(html, @"\bDEV[A-Z0-9-]{4,}\b", RegexOptions.IgnoreCase);
+            return deviceName.Success ? NormalizeDiscoveredName(deviceName.Value) : null;
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or OperationCanceledException or IOException)
+        {
+            return null;
+        }
+    }
+
+    private static string? NormalizeDiscoveredName(string value)
+    {
+        var name = WebUtility.HtmlDecode(value).Trim().TrimEnd('.');
+        if (name.Length is < 2 or > 253 || IPAddress.TryParse(name, out _) ||
+            !Regex.IsMatch(name, @"^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$")) return null;
+        var dot = name.IndexOf('.');
+        return dot > 0 ? name[..dot] : name;
     }
 
     private static string SaveWorkbook(IReadOnlyCollection<NetworkScanEntry> scannedEntries,

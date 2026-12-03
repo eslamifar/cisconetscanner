@@ -46,6 +46,11 @@ public sealed class NetworkScanControl : UserControl
         DropDownStyle = ComboBoxStyle.DropDownList, Width = 90
     };
     private readonly DataGridView _grid = new();
+    private readonly TabControl _viewTabs = new() { Dock = DockStyle.Fill };
+    private readonly TabPage _networkTab = new();
+    private readonly TabPage _scanTab = new();
+    private readonly Button _accessPortAuditButton = new() { AutoSize = true, Height = 30, Margin = new Padding(5) };
+    private readonly Label _scanQueryStatusLabel = new() { AutoSize = true, ForeColor = Color.DimGray, Padding = new Padding(8, 6, 0, 0) };
     private readonly System.Windows.Forms.Timer _autoRefreshTimer = new() { Interval = 30_000 };
     private CancellationTokenSource? _cancellation;
     private string? _workbookPath;
@@ -53,6 +58,7 @@ public sealed class NetworkScanControl : UserControl
     private DateTimeOffset? _nextAutoRefreshAt;
     private bool _isScanning;
     private bool _restoringSettings;
+    private bool _accessPortAuditActive;
 
     public NetworkScanControl(INetworkScanService scanService, IPortManagementService portManagementService,
         ConnectionOptions connection)
@@ -78,8 +84,9 @@ public sealed class NetworkScanControl : UserControl
         _saveButton.Click += (_, _) => SaveWorkbookCopy();
         _clearContentButton.Click += (_, _) => ClearContent();
         _filterTextBox.TextChanged += (_, _) => ApplyTableFilter();
-        _clearFilterButton.Click += (_, _) => _filterTextBox.Clear();
+        _clearFilterButton.Click += (_, _) => ClearScanFilters();
         _ciscoFilterCombo.SelectedIndexChanged += (_, _) => ApplyTableFilter();
+        _accessPortAuditButton.Click += (_, _) => ActivateAccessPortAudit();
         _writeMemoryButton.Click += async (_, _) => await WriteMemoryAsync();
         _autoRefreshCheckBox.CheckedChanged += RefreshScheduleChanged;
         _refreshIntervalInput.ValueChanged += RefreshScheduleChanged;
@@ -98,19 +105,22 @@ public sealed class NetworkScanControl : UserControl
     private void BuildLayout()
     {
         _clearContentButton.Text = LocalizationManager.B("پاک‌سازی اطلاعات", "Clear content");
-        var root = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(12), ColumnCount = 1, RowCount = 5 };
-        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        SetInternalTabTexts();
+        var root = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(12), ColumnCount = 1, RowCount = 3 };
+        root.RowStyles.Add(new RowStyle(SizeType.Absolute, 152));
         root.RowStyles.Add(new RowStyle(SizeType.Absolute, 30));
-        root.RowStyles.Add(new RowStyle(SizeType.Absolute, 46));
         root.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+
+        var networkLayout = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(8), ColumnCount = 1, RowCount = 2 };
+        networkLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        networkLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         var cidrRow = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 2, Padding = new Padding(0, 4, 0, 4) };
         cidrRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         cidrRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         var cidrLabel = new Label { Text = "CIDR شبکه‌ها:", AutoSize = true, Anchor = AnchorStyles.None, Margin = new Padding(5) };
         cidrRow.Controls.Add(cidrLabel, 0, 0);
         cidrRow.Controls.Add(_cidrTextBox, 1, 0);
-        root.Controls.Add(cidrRow);
+        networkLayout.Controls.Add(cidrRow);
         var inputs = new FlowLayoutPanel
         {
             Dock = DockStyle.Fill, AutoSize = true, WrapContents = true,
@@ -130,8 +140,12 @@ public sealed class NetworkScanControl : UserControl
             if (control is Label label) label.Padding = new Padding(0, 5, 0, 0);
             inputs.Controls.Add(control);
         }
-        root.Controls.Add(inputs);
-        root.Controls.Add(_statusLabel);
+        networkLayout.Controls.Add(inputs);
+        _networkTab.Controls.Add(networkLayout);
+
+        var scanLayout = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(8), ColumnCount = 1, RowCount = 2 };
+        scanLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        scanLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         var filterPanel = new FlowLayoutPanel
         {
             Dock = DockStyle.Fill, AutoSize = true, WrapContents = false,
@@ -157,9 +171,45 @@ public sealed class NetworkScanControl : UserControl
             control.Anchor = AnchorStyles.None;
             if (control is Label label) label.Padding = new Padding(0);
         }
-        root.Controls.Add(filterPanel);
+        scanLayout.Controls.Add(filterPanel);
+        var auditPanel = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Fill, AutoSize = true, WrapContents = false,
+            FlowDirection = FlowDirection.RightToLeft, Padding = new Padding(0, 2, 0, 0)
+        };
+        auditPanel.Controls.Add(_accessPortAuditButton);
+        auditPanel.Controls.Add(new Label
+        {
+            Name = "AccessPortAuditDescription", AutoSize = true, Anchor = AnchorStyles.None,
+            Padding = new Padding(0, 7, 0, 0)
+        });
+        auditPanel.Controls.Add(_scanQueryStatusLabel);
+        scanLayout.Controls.Add(auditPanel);
+        _scanTab.Controls.Add(scanLayout);
+        _viewTabs.TabPages.Add(_networkTab);
+        _viewTabs.TabPages.Add(_scanTab);
+        UpdateScanTexts();
+        root.Controls.Add(_viewTabs);
+        root.Controls.Add(_statusLabel);
         root.Controls.Add(_grid);
         Controls.Add(root);
+    }
+
+    private void SetInternalTabTexts()
+    {
+        _networkTab.Text = LocalizationManager.B("شبکه", "Network");
+        _scanTab.Text = LocalizationManager.B("جستجو", "Scan");
+    }
+
+    private void UpdateScanTexts()
+    {
+        _accessPortAuditButton.Text = LocalizationManager.B("نمایش نتایج", "Show results");
+        var description = _scanTab.Controls.Find("AccessPortAuditDescription", true).FirstOrDefault();
+        if (description is not null)
+            description.Text = LocalizationManager.B(
+                "پورت‌های Access که PortFast یا ErrDisable Recovery آن‌ها فعال نیست",
+                "Access ports where PortFast or ErrDisable Recovery is not enabled");
+        if (!_accessPortAuditActive) _scanQueryStatusLabel.Text = string.Empty;
     }
 
     private void ConfigureGrid()
@@ -273,9 +323,10 @@ public sealed class NetworkScanControl : UserControl
     {
         var filter = _filterTextBox.Text.Trim();
         var selectedCiscoIp = (_ciscoFilterCombo.SelectedItem as CiscoFilterOption)?.IpAddress;
-        _clearFilterButton.Enabled = filter.Length > 0;
+        _clearFilterButton.Enabled = filter.Length > 0 || selectedCiscoIp is not null || _accessPortAuditActive;
         _grid.CurrentCell = null;
         _grid.ClearSelection();
+        var visibleCount = 0;
         foreach (DataGridViewRow row in _grid.Rows)
         {
             var matchesText = filter.Length == 0 || row.Cells.Cast<DataGridViewCell>()
@@ -283,8 +334,38 @@ public sealed class NetworkScanControl : UserControl
                     .Contains(filter, StringComparison.CurrentCultureIgnoreCase));
             var matchesCisco = selectedCiscoIp is null || string.Equals(
                 row.Cells[6].FormattedValue?.ToString(), selectedCiscoIp, StringComparison.OrdinalIgnoreCase);
-            row.Visible = matchesText && matchesCisco;
+            var matchesScanQuery = !_accessPortAuditActive || IsAccessPortMissingProtection(row);
+            row.Visible = matchesText && matchesCisco && matchesScanQuery;
+            if (row.Visible) visibleCount++;
         }
+        _scanQueryStatusLabel.Text = _accessPortAuditActive
+            ? string.Format(LocalizationManager.B("{0} ردیف پیدا شد", "{0} row(s) found"), visibleCount)
+            : string.Empty;
+    }
+
+    private static bool IsAccessPortMissingProtection(DataGridViewRow row)
+    {
+        if (row.Tag is not NetworkScanEntry entry ||
+            !string.Equals(entry.InterfaceMode, "Access", StringComparison.OrdinalIgnoreCase)) return false;
+        var details = entry.PortDetails ?? string.Empty;
+        var portFastEnabled = Regex.IsMatch(details, @"(?:^|;\s*)PortFast=Enabled(?:;|$)", RegexOptions.IgnoreCase);
+        var errdisableEnabled = Regex.IsMatch(details, @"(?:^|;\s*)ErrDisableRecovery=Enabled(?:;|$)", RegexOptions.IgnoreCase);
+        return !portFastEnabled || !errdisableEnabled;
+    }
+
+    private void ActivateAccessPortAudit()
+    {
+        _accessPortAuditActive = true;
+        _viewTabs.SelectedTab = _scanTab;
+        ApplyTableFilter();
+    }
+
+    private void ClearScanFilters()
+    {
+        _accessPortAuditActive = false;
+        _filterTextBox.Clear();
+        if (_ciscoFilterCombo.Items.Count > 0) _ciscoFilterCombo.SelectedIndex = 0;
+        ApplyTableFilter();
     }
 
     private void RefreshCiscoFilterOptions()
@@ -476,6 +557,8 @@ public sealed class NetworkScanControl : UserControl
     private void LanguageChanged(object? sender, EventArgs e)
     {
         _clearContentButton.Text = LocalizationManager.B("پاک‌سازی اطلاعات", "Clear content");
+        SetInternalTabTexts();
+        UpdateScanTexts();
         RefreshUnitItems();
         _portEditHint.Text = LocalizationManager.B("برای مدیریت پورت روی ردیف دوبار کلیک کنید.",
             "Double-click a port row to manage it.");
@@ -499,7 +582,8 @@ public sealed class NetworkScanControl : UserControl
             link.SourceIpAddress.Equals(entry.SwitchIpAddress, StringComparison.OrdinalIgnoreCase) &&
             InterfaceKey(link.SourceInterface) == InterfaceKey(entry.InterfaceName));
         var request = new PortManagementRequest(entry.SwitchIpAddress!, entry.SwitchName ?? entry.SwitchIpAddress!,
-            entry.InterfaceName!, _connection.SshPort, _connection.Credential, knownUplink);
+            entry.InterfaceName!, _connection.SshPort, _connection.Credential, knownUplink,
+            entry.IpAddress, entry.MacAddress);
         using var dialog = new PortManagementForm(_portManagementService, request);
         dialog.SnapshotChanged += snapshot => UpdatePortRows(snapshot);
         dialog.ShowDialog(this);
@@ -518,7 +602,9 @@ public sealed class NetworkScanControl : UserControl
                 "Operational Mode:", "Access Mode VLAN:", "Trunking Native Mode VLAN:",
                 "Trunking VLANs Enabled:", "Voice VLAN:"
             }.Any(label => line.StartsWith(label, StringComparison.OrdinalIgnoreCase)));
-        var details = string.Join("; ", switchportDetails);
+        var baseDetails = string.Join("; ", switchportDetails);
+        var portFastEnabled = snapshot.RunningConfig.Contains("spanning-tree portfast", StringComparison.OrdinalIgnoreCase) &&
+                              !snapshot.RunningConfig.Contains("no spanning-tree portfast", StringComparison.OrdinalIgnoreCase);
 
         foreach (DataGridViewRow row in _grid.Rows)
         {
@@ -526,6 +612,12 @@ public sealed class NetworkScanControl : UserControl
                 !string.Equals(item.SwitchIpAddress, snapshot.SwitchIpAddress, StringComparison.OrdinalIgnoreCase) ||
                 InterfaceKey(item.InterfaceName ?? string.Empty) != InterfaceKey(snapshot.InterfaceName)) continue;
 
+            var errdisableMarker = Regex.Match(item.PortDetails ?? string.Empty,
+                @"ErrDisableRecovery=(?:Enabled|Disabled)", RegexOptions.IgnoreCase).Value;
+            var details = string.Join("; ", new[]
+            {
+                baseDetails, $"PortFast={(portFastEnabled ? "Enabled" : "Disabled")}", errdisableMarker
+            }.Where(value => !string.IsNullOrWhiteSpace(value)));
             var updated = item with
             {
                 InterfaceMode = mode,

@@ -2,6 +2,39 @@
 
 This file summarizes the important user-visible changes in Cisco Network Scanner releases.
 
+## 1.0.6 - 2026-12-03
+
+### Added
+
+- A Ports view in port management that scans all TCP ports on the located client, reports open ports, identifies
+  registered services from the IANA registry, and reads available HTTP titles, server headers, or service banners.
+- MAC-vendor identification for the located client using the IEEE OUI registry, with locally cached registry data.
+- SNMP sysName and HTTP device-name fallback discovery when reverse DNS does not identify a network-scan endpoint.
+- Separate Network and Scan views for network scanning, including an audit that lists access ports where PortFast
+  or the required errdisable-recovery causes are not enabled.
+- Cancellation and progress reporting for full client TCP-port scans.
+
+### Changed
+
+- Network-scan port details now include the effective PortFast state and errdisable-recovery state for auditing and
+  filtering.
+- Port-management requests now carry the located client's IP and MAC addresses so diagnostics can target the actual
+  connected endpoint.
+- Access, Voice, and Native VLAN controls now use the VLANs defined on the selected switch while retaining any
+  currently configured VLAN values.
+- Port snapshots now include the switch's defined VLAN collection.
+- Scan filters can be cleared together, including free text, Cisco-device selection, and the access-port audit.
+- New scan, audit, port-service, manufacturer, progress, and cancellation messages are synchronized in Persian and
+  English.
+
+### Fixed
+
+- Network endpoints remaining unnamed when DNS failed even though SNMP or the device's HTTP interface exposed a
+  usable hostname.
+- Access ports with missing PortFast or errdisable-recovery protection being difficult to identify across the
+  complete scan result.
+- VLAN configuration accepting values without presenting the VLANs actually defined on the selected switch.
+
 ## 1.0.5 - 2026-12-03
 
 ### Added

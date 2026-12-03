@@ -125,14 +125,15 @@ public interface INetworkScanService
 }
 
 public sealed record PortManagementRequest(string SwitchIpAddress, string SwitchName, string InterfaceName,
-    int SshPort, SshCredential Credential, bool IsKnownUplink = false);
+    int SshPort, SshCredential Credential, bool IsKnownUplink = false,
+    string? ClientIpAddress = null, string? ClientMacAddress = null);
 
 public sealed record PortSnapshot(string SwitchIpAddress, string SwitchName, string InterfaceName,
     string Hostname, string ModelAndIos, string Manufacturer, string InterfaceStatus, string RunningConfig,
     string Switchport, string MacTable, string Cdp, string Lldp, string PowerInline, string CounterErrors,
     string SpanningTree, string PortSecurity, string Logs, string EtherChannel, int ConnectedMacCount,
     bool SupportsSwitchport, bool SupportsPoe, bool SupportsCableDiagnostics, bool IsTrunk,
-    bool IsEtherChannelMember, bool IsManagementSensitive);
+    bool IsEtherChannelMember, bool IsManagementSensitive, IReadOnlyCollection<int>? DefinedVlans = null);
 
 public sealed record PortApplyRequest(PortManagementRequest Port, IReadOnlyCollection<string> Commands,
     bool SaveConfiguration = false);

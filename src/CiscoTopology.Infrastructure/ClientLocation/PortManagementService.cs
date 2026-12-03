@@ -161,6 +161,7 @@ public sealed partial class PortManagementService(
         var security = Run($"show port-security interface {port}");
         var logs = Run($"show logging | include {LogPortToken(port)}", 45);
         var etherChannel = Run("show etherchannel summary");
+        var definedVlans = ParseDefinedVlans(Run("show vlan brief"));
         var normalized = InterfaceKey(port);
         var member = CiscoOutputParser.ParseEtherChannelSummary(etherChannel)
             .Any(bundle => bundle.Members.Any(x => InterfaceKey(x) == normalized) || InterfaceKey(bundle.Name) == normalized);
@@ -182,7 +183,7 @@ public sealed partial class PortManagementService(
             capabilities.Contains("10/100/1000BaseTX", StringComparison.OrdinalIgnoreCase),
             switchport.Contains("Operational Mode: trunk", StringComparison.OrdinalIgnoreCase), member,
             request.IsKnownUplink || port.StartsWith("Vl", StringComparison.OrdinalIgnoreCase) ||
-            running.Contains("management", StringComparison.OrdinalIgnoreCase));
+            running.Contains("management", StringComparison.OrdinalIgnoreCase), definedVlans);
     }
 
     private CiscoCommandSession Open(PortManagementRequest request) => new(request.SwitchIpAddress,
@@ -244,6 +245,13 @@ public sealed partial class PortManagementService(
         .Replace("GigabitEthernet", "Gi", StringComparison.OrdinalIgnoreCase)
         .Replace("FastEthernet", "Fa", StringComparison.OrdinalIgnoreCase)
         .Replace("Port-channel", "Po", StringComparison.OrdinalIgnoreCase).ToLowerInvariant();
+
+    private static IReadOnlyCollection<int> ParseDefinedVlans(string output) => output
+        .Replace("\r", string.Empty).Split('\n')
+        .Select(line => Regex.Match(line, @"^\s*(\d{1,4})\s+\S+"))
+        .Where(match => match.Success && int.TryParse(match.Groups[1].Value, out var vlan) && vlan is >= 1 and <= 4094)
+        .Select(match => int.Parse(match.Groups[1].Value))
+        .Distinct().OrderBy(vlan => vlan).ToList();
 
     [GeneratedRegex(@"^[A-Za-z][A-Za-z-]*\d+(?:/\d+){0,3}$")]
     private static partial Regex PortRegex();
