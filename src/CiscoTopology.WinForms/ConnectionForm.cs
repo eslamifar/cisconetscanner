@@ -25,6 +25,14 @@ public sealed class ConnectionForm : BrandedForm
     private readonly ToolStrip _toolbar = new() { GripStyle = ToolStripGripStyle.Hidden, Dock = DockStyle.Top };
     private readonly ToolStripLabel _languageLabel = new("زبان");
     private readonly ToolStripComboBox _languageCombo = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 115 };
+    private readonly ToolStripButton _lockButton = new();
+    private readonly ToolStripButton _trayButton = new();
+    private readonly NotifyIcon _trayIcon = new();
+    private readonly ContextMenuStrip _trayMenu = new();
+    private readonly ToolStripMenuItem _trayShowItem = new();
+    private readonly ToolStripMenuItem _trayLockItem = new();
+    private readonly ToolStripMenuItem _trayExitItem = new();
+    private readonly Button _passcodeButton = new() { AutoSize = true, MinimumSize = new Size(180, 36), Anchor = AnchorStyles.None };
     private readonly Button _aboutUpdateButton = new()
     {
         Text = "بررسی بروزرسانی", AutoSize = true, MinimumSize = new Size(180, 36), Anchor = AnchorStyles.None
@@ -64,7 +72,7 @@ public sealed class ConnectionForm : BrandedForm
     private readonly CheckBox _skipAlternativeCredentialsCheckBox = new()
     {
         Text = "پیمایش تجهیزات با همین نام کاربری و رمز عبور",
-        Checked = true,
+        Checked = false,
         AutoSize = true
     };
     private readonly Button _discoverButton = new() { Text = "کشف و بررسی ورود", AutoSize = true, MinimumSize = new Size(200, 34) };
@@ -82,6 +90,7 @@ public sealed class ConnectionForm : BrandedForm
     private ClientSearchForm? _searchView;
     private NetworkScanControl? _networkScanView;
     private bool _suppressErrorReportingToggle;
+    private bool _allowExit;
 
     public ConnectionForm(
         IClientLocator clientLocator,
@@ -96,11 +105,14 @@ public sealed class ConnectionForm : BrandedForm
         _credentialStore = credentialStore;
         _connectionProfileStore = connectionProfileStore;
         InitializeForm();
+        ConfigureTrayIcon();
         BuildLayout();
         ConfigureGrid();
         ConfigureToolbar();
         RestoreLastConnection();
+        RestoreTraversePreference();
         _discoverButton.Click += DiscoverButtonClick;
+        _skipAlternativeCredentialsCheckBox.CheckedChanged += (_, _) => SaveTraversePreference();
         _continueButton.Click += ContinueButtonClick;
         _rediscoverButton.Click += (_, _) =>
         {
@@ -114,6 +126,8 @@ public sealed class ConnectionForm : BrandedForm
             await InitializeErrorReportingAsync();
             await CheckForUpdatesAsync(false);
         };
+        Resize += (_, _) => { if (WindowState == FormWindowState.Minimized) HideToTray(); };
+        FormClosing += ConnectionFormClosing;
     }
 
     private void InitializeForm()
@@ -217,7 +231,7 @@ public sealed class ConnectionForm : BrandedForm
         var version = Assembly.GetEntryAssembly()?.GetName().Version?.ToString(3) ?? "1.0.0";
         var layout = new TableLayoutPanel
         {
-            Dock = DockStyle.Fill, Padding = new Padding(48), ColumnCount = 1, RowCount = 10
+            Dock = DockStyle.Fill, Padding = new Padding(48), ColumnCount = 1, RowCount = 11
         };
         layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
@@ -262,6 +276,8 @@ public sealed class ConnectionForm : BrandedForm
             Process.Start(new ProcessStartInfo(ApplicationLog.LogDirectory) { UseShellExecute = true });
         };
         layout.Controls.Add(_openLogsButton);
+        _passcodeButton.Click += (_, _) => ConfigurePasscode();
+        layout.Controls.Add(_passcodeButton);
         _remoteErrorReportingCheckBox.Checked = RemoteErrorReporter.IsEnabled;
         _remoteErrorReportingStatusLabel.Text = _remoteErrorReportingCheckBox.Checked && RemoteErrorReporter.HasCredentials
             ? LocalizationManager.B("ارسال گزارش خطا فعال است.", "Error reporting is enabled.")
@@ -332,6 +348,11 @@ public sealed class ConnectionForm : BrandedForm
                 LocalizationManager.SetLanguage(language.Code);
         };
         _toolbar.Items.Add(_languageCombo);
+        _toolbar.Items.Add(new ToolStripSeparator());
+        _lockButton.Click += (_, _) => LockApplication();
+        _toolbar.Items.Add(_lockButton);
+        _toolbar.Items.Add(_trayButton);
+        _trayButton.Click += (_, _) => HideToTray();
     }
 
     private void LanguageChanged(object? sender, EventArgs e)
@@ -340,6 +361,15 @@ public sealed class ConnectionForm : BrandedForm
         _languageLabel.Text = LocalizationManager.T("زبان");
         _aboutUpdateButton.Text = LocalizationManager.T("بررسی بروزرسانی");
         _openLogsButton.Text = LocalizationManager.T("باز کردن پوشه لاگ‌ها");
+        _lockButton.Text = LocalizationManager.B("قفل برنامه", "Lock application");
+        _trayButton.Text = LocalizationManager.B("انتقال به Tray", "Send to tray");
+        _trayShowItem.Text = LocalizationManager.B("نمایش برنامه", "Show application");
+        _trayLockItem.Text = LocalizationManager.B("قفل برنامه", "Lock application");
+        _trayExitItem.Text = LocalizationManager.B("خروج کامل", "Exit completely");
+        _lockButton.Enabled = AppPasscode.IsConfigured;
+        _passcodeButton.Text = AppPasscode.IsConfigured
+            ? LocalizationManager.B("تغییر یا حذف Passcode", "Change or remove passcode")
+            : LocalizationManager.B("تنظیم Passcode", "Set passcode");
         _configureErrorReportingButton.Text = LocalizationManager.T("تنظیم اتصال گزارش خطا");
         _remoteErrorReportingCheckBox.Text = LocalizationManager.T("ارسال خودکار گزارش خطای محافظت‌شده");
         _remoteErrorReportingStatusLabel.Text = _remoteErrorReportingCheckBox.Checked
@@ -351,6 +381,111 @@ public sealed class ConnectionForm : BrandedForm
         _topologyMap.Invalidate();
         UpdateWindowTitle();
         RefreshDeviceRowsLanguage();
+    }
+
+    private void ConfigureTrayIcon()
+    {
+        _trayShowItem.Click += (_, _) => RestoreFromTray();
+        _trayLockItem.Click += (_, _) =>
+        {
+            RestoreFromTray(requirePasscode: false);
+            LockApplication();
+        };
+        _trayExitItem.Click += (_, _) => RequestCompleteExit();
+        _trayMenu.Items.AddRange([_trayShowItem, _trayLockItem, new ToolStripSeparator(), _trayExitItem]);
+        _trayIcon.ContextMenuStrip = _trayMenu;
+        _trayIcon.Icon = Icon ?? SystemIcons.Application;
+        _trayIcon.Text = "Cisco Network Scanner";
+        _trayIcon.DoubleClick += (_, _) => RestoreFromTray();
+        _trayIcon.Visible = true;
+    }
+
+    private void HideToTray()
+    {
+        ShowInTaskbar = false;
+        Hide();
+    }
+
+    private bool RestoreFromTray(bool requirePasscode = true)
+    {
+        if (requirePasscode && AppPasscode.IsConfigured)
+        {
+            using var unlock = new PasscodeDialog(false);
+            if (unlock.ShowDialog() != DialogResult.OK) return false;
+        }
+        ShowInTaskbar = true;
+        Show();
+        WindowState = FormWindowState.Normal;
+        Activate();
+        return true;
+    }
+
+    private void RequestCompleteExit()
+    {
+        if (MessageBox.Show(this, LocalizationManager.B("برنامه به‌طور کامل بسته شود؟",
+                "Exit the application completely?"), LocalizationManager.B("تأیید خروج", "Confirm exit"),
+                MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+        _allowExit = true;
+        _trayIcon.Visible = false;
+        Close();
+    }
+
+    private void ConnectionFormClosing(object? sender, FormClosingEventArgs e)
+    {
+        if (_allowExit || e.CloseReason is CloseReason.WindowsShutDown or CloseReason.TaskManagerClosing) return;
+        e.Cancel = true;
+        HideToTray();
+        _trayIcon.ShowBalloonTip(2000, LocalizationManager.B("برنامه همچنان فعال است", "Application is still running"),
+            LocalizationManager.B("برای خروج کامل از منوی Tray استفاده کنید.", "Use the tray menu to exit completely."),
+            ToolTipIcon.Info);
+    }
+
+    private void LockApplication()
+    {
+        if (!AppPasscode.IsConfigured) return;
+        Enabled = false;
+        try
+        {
+            while (!_allowExit)
+            {
+                using var dialog = new PasscodeDialog(false);
+                if (dialog.ShowDialog(this) == DialogResult.OK) break;
+                if (MessageBox.Show(this, LocalizationManager.B(
+                        "برنامه قفل می‌ماند. آیا می‌خواهید کاملاً خارج شوید؟",
+                        "The application will remain locked. Exit completely?"),
+                        LocalizationManager.B("تأیید خروج", "Confirm exit"), MessageBoxButtons.YesNo,
+                        MessageBoxIcon.Question) != DialogResult.Yes) continue;
+                _allowExit = true; _trayIcon.Visible = false; Close();
+            }
+        }
+        finally { if (!IsDisposed) Enabled = true; }
+    }
+
+    private void ConfigurePasscode()
+    {
+        if (AppPasscode.IsConfigured)
+        {
+            using var verify = new PasscodeDialog(false);
+            if (verify.ShowDialog(this) != DialogResult.OK) return;
+            var choice = MessageBox.Show(this, LocalizationManager.B(
+                    "برای حذف Passcode گزینه Yes و برای تغییر آن No را انتخاب کنید.",
+                    "Choose Yes to remove the passcode, or No to change it."),
+                LocalizationManager.B("مدیریت Passcode", "Manage passcode"),
+                MessageBoxButtons.YesNoCancel, MessageBoxIcon.Question);
+            if (choice == DialogResult.Cancel) return;
+            if (choice == DialogResult.Yes) AppPasscode.Remove();
+            else if (!CreatePasscode()) return;
+        }
+        else if (!CreatePasscode()) return;
+        LanguageChanged(null, EventArgs.Empty);
+    }
+
+    private bool CreatePasscode()
+    {
+        using var dialog = new PasscodeDialog(true);
+        if (dialog.ShowDialog(this) != DialogResult.OK) return false;
+        AppPasscode.Set(dialog.Passcode);
+        return true;
     }
 
     private void UpdateWindowTitle()
@@ -385,7 +520,10 @@ public sealed class ConnectionForm : BrandedForm
             using var downloadDialog = new UpdateDownloadDialog(update);
             downloadDialog.ShowDialog(this);
             if (downloadDialog.InstallerStarted)
+            {
+                _allowExit = true;
                 Close();
+            }
         }
         catch when (!showCurrentMessage) { }
         catch (Exception ex)
@@ -397,7 +535,13 @@ public sealed class ConnectionForm : BrandedForm
 
     protected override void Dispose(bool disposing)
     {
-        if (disposing) LocalizationManager.LanguageChanged -= LanguageChanged;
+        if (disposing)
+        {
+            LocalizationManager.LanguageChanged -= LanguageChanged;
+            _trayIcon.Visible = false;
+            _trayIcon.Dispose();
+            _trayMenu.Dispose();
+        }
         base.Dispose(disposing);
     }
 
@@ -563,6 +707,39 @@ public sealed class ConnectionForm : BrandedForm
         _passwordTextBox.Text = profile.Credential.Password;
         _enablePasswordTextBox.Text = profile.Credential.EnablePassword ?? string.Empty;
         _statusLabel.Text = LocalizationManager.B("اطلاعات آخرین اتصال موفق بازیابی شد.", "The last successful connection was restored.");
+    }
+
+    private static string TraversePreferencePath => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        "CiscoTopology", "traverse-preference.txt");
+
+    private void RestoreTraversePreference()
+    {
+        try
+        {
+            _skipAlternativeCredentialsCheckBox.Checked = File.Exists(TraversePreferencePath) &&
+                bool.TryParse(File.ReadAllText(TraversePreferencePath).Trim(), out var enabled) && enabled;
+        }
+        catch (Exception ex)
+        {
+            ApplicationLog.Write("WARNING", nameof(ConnectionForm),
+                "Could not restore the Traverse preference.", ex);
+            _skipAlternativeCredentialsCheckBox.Checked = false;
+        }
+    }
+
+    private void SaveTraversePreference()
+    {
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(TraversePreferencePath)!);
+            File.WriteAllText(TraversePreferencePath, _skipAlternativeCredentialsCheckBox.Checked.ToString());
+        }
+        catch (Exception ex)
+        {
+            ApplicationLog.Write("WARNING", nameof(ConnectionForm),
+                "Could not save the Traverse preference.", ex);
+        }
     }
 
     private async Task<NetworkDiscoveryResult> DiscoverWithCredentialRecoveryAsync(

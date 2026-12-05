@@ -102,7 +102,7 @@ internal static partial class CiscoOutputParser
             var ip = Match(block, @"(?mi)(?:IP address|IPv4 Address):\s*(\d{1,3}(?:\.\d{1,3}){3})");
             var localInterface = Match(block, @"(?mi)^Interface:\s*([^,]+)");
             var remoteInterface =
-                Match(block, @"(?mi)^Port\s+ID\s*(?:\(outgoing\s+port\))?\s*:\s*(\S.*)$")?.Trim() ??
+                Match(block, @"(?mi)(?:^|,\s*)Port\s+ID\s*(?:\(outgoing\s+port\))?\s*:\s*(\S.*)$")?.Trim() ??
                 Match(block, @"(?mi)^(?:Remote|Neighbor)\s+(?:Port|Interface)(?:\s+ID)?\s*:\s*(\S.*)$")?.Trim();
             if (ip is not null && localInterface is not null && IPAddress.TryParse(ip, out _))
                 result.Add(new(ip, localInterface.Trim(), remoteInterface));

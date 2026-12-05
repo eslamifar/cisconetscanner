@@ -7,7 +7,7 @@
 Cisco Network Scanner is a Windows desktop application for discovering Cisco switches, validating SSH access,
 building a persistent MAC address inventory, and locating a client device on the most likely physical switch port.
 
-Current stable version: **1.0.6**
+Current stable version: **1.0.7**
 
 ## Features
 
@@ -31,6 +31,9 @@ Current stable version: **1.0.6**
 - Supports scheduled automatic network scans while the application remains open.
 - Filters network-scan results by free text and by a specific Cisco device.
 - Audits access ports whose PortFast or errdisable-recovery protection is not enabled.
+- Provides a scan dashboard, saved audit rules, change tracking, and guarded bulk remediation with preview,
+  per-switch confirmation, rollback, and optional configuration saving.
+- Supports an optional local passcode, explicit application locking, and secure minimize-to-tray operation.
 - Saves running configuration on one selected Cisco device or all discovered devices with per-device progress.
 - Exports a persistent Excel workbook with a History sheet that records device changes.
 - Includes switch-port summaries, descriptions, operational details, and their changes in Excel reports.
@@ -48,7 +51,10 @@ Current stable version: **1.0.6**
 - Network access to the target Cisco devices over SSH.
 - Cisco CLI privileges required for discovery and inspection commands.
 
-The installer is self-contained and does not require a separate .NET installation.
+The installer is self-contained and does not require a separate .NET installation. It includes a freshly validated
+IEEE OUI registry; on first use the application seeds it as
+`%LOCALAPPDATA%\CiscoTopology\Registries\ieee-oui.csv` while retaining its normal 30-day online refresh and offline
+fallback behavior.
 
 ## Installation
 
@@ -62,7 +68,8 @@ dotnet build src/CiscoTopology.WinForms/CiscoTopology.WinForms.csproj -c Release
 dotnet build setup/CiscoNetworkScanner.Setup.csproj -c Release
 ```
 
-Building Setup requires [Inno Setup 6](https://jrsoftware.org/isdl.php). The result is written to
+Building Setup requires [Inno Setup 6](https://jrsoftware.org/isdl.php) and network access to the official IEEE OUI
+registry. The Setup build downloads and validates a fresh registry before packaging it. The result is written to
 `artifacts/CiscoNetworkScanner-<version>-win-x64-setup.exe`.
 
 ## Languages

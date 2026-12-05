@@ -20,6 +20,12 @@ static class Program
         {
             LocalizationManager.Initialize();
 
+            if (AppPasscode.IsConfigured)
+            {
+                using var unlock = new PasscodeDialog(false);
+                if (unlock.ShowDialog() != DialogResult.OK) return;
+            }
+
             var services = new ServiceCollection();
             services.AddLogging(builder => builder.AddProvider(new FileLoggerProvider()));
             services.AddCiscoClientLocation();

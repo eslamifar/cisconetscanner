@@ -469,6 +469,12 @@ internal sealed class PortManagementForm : BrandedForm
                     "This port is management-sensitive; disruptive changes were blocked."), Text, MessageBoxButtons.OK, MessageBoxIcon.Stop);
                 return;
             }
+            var risk = _snapshot is null
+                ? (LocalizationManager.B("نامشخص", "Unknown"), (IReadOnlyList<string>)[], false)
+                : PortRiskAssessment.Evaluate(_snapshot, _request.IsKnownUplink);
+            var riskSummary = string.Format(LocalizationManager.B("سطح ریسک: {0}", "Risk level: {0}"), risk.Item1) +
+                (risk.Item2.Count == 0 ? string.Empty : Environment.NewLine + "• " + string.Join(Environment.NewLine + "• ", risk.Item2)) +
+                Environment.NewLine + Environment.NewLine;
             var warning = (_snapshot?.IsTrunk == true || _snapshot?.IsEtherChannelMember == true || _request.IsKnownUplink)
                 ? LocalizationManager.B("هشدار: این پورت Trunk/Uplink/EtherChannel است و تغییر آن ممکن است ارتباط شبکه یا SSH را قطع کند.\n\n",
                     "Warning: this is a Trunk/Uplink/EtherChannel port. Changes may interrupt network or SSH connectivity.\n\n") : string.Empty;
@@ -476,7 +482,7 @@ internal sealed class PortManagementForm : BrandedForm
             var diff = string.Join(Environment.NewLine + Environment.NewLine,
                 commands.Select((command, index) => $"- {(index < oldCommands.Count ? oldCommands[index] : "(not configured)")}\n+ {command}")
                     .Concat(globalCommands.Select(command => $"+ {command}")));
-            if (MessageBox.Show(this, warning + diff + "\n\n" + LocalizationManager.B("تغییرات اعمال شوند؟", "Apply these changes?"),
+            if (MessageBox.Show(this, riskSummary + warning + diff + "\n\n" + LocalizationManager.B("تغییرات اعمال شوند؟", "Apply these changes?"),
                     LocalizationManager.B("تأیید تغییرات", "Confirm changes"), MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes) return;
             _rollbackCommands = BuildRollback(commands, _original);
             _rollbackAutoRecoveryState = globalCommands.Count > 0 ? _originalAutoRecoveryEnabled : null;
@@ -709,6 +715,11 @@ internal sealed class PortManagementForm : BrandedForm
             "CiscoTopology", "Registries");
         Directory.CreateDirectory(directory);
         var path = Path.Combine(directory, fileName);
+        if (!File.Exists(path))
+        {
+            var seedPath = Path.Combine(AppContext.BaseDirectory, "Registries", fileName);
+            if (File.Exists(seedPath)) File.Copy(seedPath, path, overwrite: false);
+        }
         if (File.Exists(path) && File.GetLastWriteTimeUtc(path) > DateTime.UtcNow.AddDays(-30)) return path;
         try
         {

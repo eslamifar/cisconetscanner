@@ -49,12 +49,45 @@ public sealed class NetworkScanControl : UserControl
     private readonly TabControl _viewTabs = new() { Dock = DockStyle.Fill };
     private readonly TabPage _networkTab = new();
     private readonly TabPage _scanTab = new();
-    private readonly Button _accessPortAuditButton = new() { AutoSize = true, Height = 30, Margin = new Padding(5) };
+    private readonly TabPage _dashboardTab = new();
+    private readonly TabPage _changesTab = new();
+    private readonly TableLayoutPanel _dashboardCards = new()
+    {
+        Dock = DockStyle.Fill, AutoScroll = false, Padding = new Padding(8),
+        ColumnCount = 6, RowCount = 1
+    };
+    private readonly DataGridView _changesGrid = new() { Dock = DockStyle.Fill, ReadOnly = true, AllowUserToAddRows = false, RowHeadersVisible = false };
+    private readonly Button _saveRuleButton = new() { AutoSize = true, Height = 30 };
+    private readonly Button _renameRuleButton = new() { AutoSize = true, Height = 30, Enabled = false };
+    private readonly Button _deleteRuleButton = new() { AutoSize = true, Height = 30, Enabled = false };
+    private readonly ComboBox _savedRules = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 170 };
+    private readonly Button _bulkRemediateButton = new() { AutoSize = true, Height = 30, Enabled = false };
+    private readonly Button _accessPortAuditButton = new() { AutoSize = true, Height = 30, Margin = new Padding(5), Enabled = false };
+    private readonly CheckBox _disabledPortFastFilter = new() { AutoSize = true, Margin = new Padding(8, 5, 8, 5) };
+    private readonly CheckBox _errDisableRecoveryFilter = new() { AutoSize = true, Margin = new Padding(8, 5, 8, 5) };
+    private readonly CheckBox _missingDescriptionFilter = new() { AutoSize = true, Margin = new Padding(8, 5, 8, 5) };
+    private readonly Label _portTypeFilterLabel = new() { AutoSize = true, Margin = new Padding(8, 5, 2, 5) };
+    private readonly ComboBox _portTypeFilter = new()
+    {
+        DropDownStyle = ComboBoxStyle.DropDownList, Width = 100, Margin = new Padding(2, 3, 8, 3)
+    };
+    private readonly Label _conditionOperatorLabel = new() { AutoSize = true, Margin = new Padding(8, 5, 2, 5) };
+    private readonly ComboBox _scanConditionOperator = new()
+    {
+        DropDownStyle = ComboBoxStyle.DropDownList, Width = 70, Margin = new Padding(8, 3, 8, 3)
+    };
+    private readonly FlowLayoutPanel _auditPanel = new()
+    {
+        Dock = DockStyle.Fill, AutoSize = true, WrapContents = true, Padding = new Padding(0, 2, 0, 0)
+    };
     private readonly Label _scanQueryStatusLabel = new() { AutoSize = true, ForeColor = Color.DimGray, Padding = new Padding(8, 6, 0, 0) };
     private readonly System.Windows.Forms.Timer _autoRefreshTimer = new() { Interval = 30_000 };
     private CancellationTokenSource? _cancellation;
     private string? _workbookPath;
     private readonly string _settingsPath;
+    private readonly string _rulesPath;
+    private readonly ScanSnapshotStore _snapshotStore = new();
+    private List<AuditRule> _rules = [];
     private DateTimeOffset? _nextAutoRefreshAt;
     private bool _isScanning;
     private bool _restoringSettings;
@@ -71,6 +104,7 @@ public sealed class NetworkScanControl : UserControl
         var settingsDirectory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "CiscoTopology");
         Directory.CreateDirectory(settingsDirectory);
         _settingsPath = Path.Combine(settingsDirectory, "network-scan-settings.json");
+        _rulesPath = Path.Combine(settingsDirectory, "audit-rules.json");
         _workbookPath = Path.Combine(settingsDirectory, "Reports", "cisco-network.xlsx");
         RefreshUnitItems();
         BuildLayout();
@@ -87,12 +121,24 @@ public sealed class NetworkScanControl : UserControl
         _clearFilterButton.Click += (_, _) => ClearScanFilters();
         _ciscoFilterCombo.SelectedIndexChanged += (_, _) => ApplyTableFilter();
         _accessPortAuditButton.Click += (_, _) => ActivateAccessPortAudit();
+        _saveRuleButton.Click += (_, _) => SaveCurrentRule();
+        _renameRuleButton.Click += (_, _) => RenameSelectedRule();
+        _deleteRuleButton.Click += (_, _) => DeleteSelectedRule();
+        _savedRules.SelectedIndexChanged += (_, _) => LoadSelectedRule();
+        _bulkRemediateButton.Click += async (_, _) => await BulkRemediateAsync();
+        _disabledPortFastFilter.CheckedChanged += (_, _) => ScanConditionChanged();
+        _errDisableRecoveryFilter.CheckedChanged += (_, _) => ScanConditionChanged();
+        _missingDescriptionFilter.CheckedChanged += (_, _) => ScanConditionChanged();
+        _portTypeFilter.SelectedIndexChanged += (_, _) => ScanConditionChanged();
+        _scanConditionOperator.SelectedIndexChanged += (_, _) => ScanConditionChanged();
         _writeMemoryButton.Click += async (_, _) => await WriteMemoryAsync();
         _autoRefreshCheckBox.CheckedChanged += RefreshScheduleChanged;
         _refreshIntervalInput.ValueChanged += RefreshScheduleChanged;
         _refreshUnitCombo.SelectedIndexChanged += RefreshScheduleChanged;
         _autoRefreshTimer.Tick += async (_, _) => await AutoRefreshTimerTickAsync();
         _grid.CellDoubleClick += GridCellDoubleClick;
+        _grid.SelectionChanged += (_, _) => _bulkRemediateButton.Enabled = !_isScanning && SelectedPortEntries().Count > 0;
+        RestoreRules();
         _autoRefreshTimer.Start();
         LocalizationManager.LanguageChanged += LanguageChanged;
     }
@@ -172,21 +218,37 @@ public sealed class NetworkScanControl : UserControl
             if (control is Label label) label.Padding = new Padding(0);
         }
         scanLayout.Controls.Add(filterPanel);
-        var auditPanel = new FlowLayoutPanel
-        {
-            Dock = DockStyle.Fill, AutoSize = true, WrapContents = false,
-            FlowDirection = FlowDirection.RightToLeft, Padding = new Padding(0, 2, 0, 0)
-        };
-        auditPanel.Controls.Add(_accessPortAuditButton);
-        auditPanel.Controls.Add(new Label
-        {
-            Name = "AccessPortAuditDescription", AutoSize = true, Anchor = AnchorStyles.None,
-            Padding = new Padding(0, 7, 0, 0)
-        });
-        auditPanel.Controls.Add(_scanQueryStatusLabel);
-        scanLayout.Controls.Add(auditPanel);
+        _portTypeFilter.Items.AddRange(["Any", "Access", "Trunk"]);
+        _portTypeFilter.SelectedIndex = 0;
+        _scanConditionOperator.Items.AddRange(["OR", "AND"]);
+        _scanConditionOperator.SelectedIndex = 0;
+        _auditPanel.Controls.Add(_portTypeFilterLabel);
+        _auditPanel.Controls.Add(_portTypeFilter);
+        _auditPanel.Controls.Add(_disabledPortFastFilter);
+        _auditPanel.Controls.Add(_errDisableRecoveryFilter);
+        _auditPanel.Controls.Add(_missingDescriptionFilter);
+        _auditPanel.Controls.Add(_conditionOperatorLabel);
+        _auditPanel.Controls.Add(_scanConditionOperator);
+        _auditPanel.Controls.Add(_accessPortAuditButton);
+        _auditPanel.Controls.Add(_saveRuleButton);
+        _auditPanel.Controls.Add(_savedRules);
+        _auditPanel.Controls.Add(_renameRuleButton);
+        _auditPanel.Controls.Add(_deleteRuleButton);
+        _auditPanel.Controls.Add(_bulkRemediateButton);
+        _auditPanel.Controls.Add(_scanQueryStatusLabel);
+        CenterRowControls(_auditPanel);
+        scanLayout.Controls.Add(_auditPanel);
         _scanTab.Controls.Add(scanLayout);
         _viewTabs.TabPages.Add(_networkTab);
+        for (var index = 0; index < 6; index++)
+            _dashboardCards.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F / 6F));
+        _dashboardCards.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
+        _dashboardTab.Controls.Add(_dashboardCards);
+        _changesGrid.AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill;
+        foreach (var header in new[] { "Time", "Change", "Identity", "Details" }) _changesGrid.Columns.Add(header, header);
+        _changesTab.Controls.Add(_changesGrid);
+        _viewTabs.TabPages.Add(_dashboardTab);
+        _viewTabs.TabPages.Add(_changesTab);
         _viewTabs.TabPages.Add(_scanTab);
         UpdateScanTexts();
         root.Controls.Add(_viewTabs);
@@ -198,17 +260,32 @@ public sealed class NetworkScanControl : UserControl
     private void SetInternalTabTexts()
     {
         _networkTab.Text = LocalizationManager.B("شبکه", "Network");
+        _dashboardTab.Text = LocalizationManager.B("داشبورد", "Dashboard");
+        _changesTab.Text = LocalizationManager.B("تغییرات", "Changes");
         _scanTab.Text = LocalizationManager.B("جستجو", "Scan");
     }
 
     private void UpdateScanTexts()
     {
         _accessPortAuditButton.Text = LocalizationManager.B("نمایش نتایج", "Show results");
-        var description = _scanTab.Controls.Find("AccessPortAuditDescription", true).FirstOrDefault();
-        if (description is not null)
-            description.Text = LocalizationManager.B(
-                "پورت‌های Access که PortFast یا ErrDisable Recovery آن‌ها فعال نیست",
-                "Access ports where PortFast or ErrDisable Recovery is not enabled");
+        _portTypeFilterLabel.Text = LocalizationManager.B("نوع پورت:", "Port type:");
+        _disabledPortFastFilter.Text = LocalizationManager.B("PortFast غیرفعال", "Disabled PortFast");
+        _errDisableRecoveryFilter.Text = LocalizationManager.B("ErrDisable Recovery غیرفعال", "Disabled ErrDisable Recovery");
+        _missingDescriptionFilter.Text = LocalizationManager.B("بدون Description", "Missing description");
+        _conditionOperatorLabel.Text = LocalizationManager.B("شرط:", "Condition:");
+        _saveRuleButton.Text = LocalizationManager.B("ذخیره قانون", "Save rule");
+        _renameRuleButton.Text = LocalizationManager.B("تغییر نام", "Rename");
+        _deleteRuleButton.Text = LocalizationManager.B("حذف قانون", "Delete rule");
+        _bulkRemediateButton.Text = LocalizationManager.B("اصلاح گروهی", "Bulk remediation");
+        var selectedPortType = Math.Max(0, _portTypeFilter.SelectedIndex);
+        _portTypeFilter.Items.Clear();
+        _portTypeFilter.Items.AddRange([
+            LocalizationManager.B("همه", "Any"),
+            LocalizationManager.B("Access", "Access"),
+            LocalizationManager.B("Trunk", "Trunk")]);
+        _portTypeFilter.SelectedIndex = Math.Min(selectedPortType, _portTypeFilter.Items.Count - 1);
+        _auditPanel.FlowDirection = LocalizationManager.Current.IsRightToLeft
+            ? FlowDirection.RightToLeft : FlowDirection.LeftToRight;
         if (!_accessPortAuditActive) _scanQueryStatusLabel.Text = string.Empty;
     }
 
@@ -277,6 +354,7 @@ public sealed class NetworkScanControl : UserControl
                 }
                 _grid.Rows[rowIndex].Tag = item;
             }
+            UpdateInsights(visibleEntries);
             RefreshCiscoFilterOptions();
             ApplyTableFilter();
             _workbookPath = result.WorkbookPath;
@@ -316,6 +394,14 @@ public sealed class NetworkScanControl : UserControl
         _domainTextBox.Enabled = !busy;
         _ciscoFilterCombo.Enabled = !busy;
         _writeMemoryButton.Enabled = !busy && _ciscoFilterCombo.Items.Count > 1;
+        _disabledPortFastFilter.Enabled = !busy;
+        _errDisableRecoveryFilter.Enabled = !busy;
+        _missingDescriptionFilter.Enabled = !busy;
+        _portTypeFilter.Enabled = !busy;
+        _scanConditionOperator.Enabled = !busy;
+        _accessPortAuditButton.Enabled = !busy &&
+            HasScanQuery();
+        _bulkRemediateButton.Enabled = !busy && SelectedPortEntries().Count > 0;
         UseWaitCursor = busy;
     }
 
@@ -323,7 +409,8 @@ public sealed class NetworkScanControl : UserControl
     {
         var filter = _filterTextBox.Text.Trim();
         var selectedCiscoIp = (_ciscoFilterCombo.SelectedItem as CiscoFilterOption)?.IpAddress;
-        _clearFilterButton.Enabled = filter.Length > 0 || selectedCiscoIp is not null || _accessPortAuditActive;
+        _clearFilterButton.Enabled = filter.Length > 0 || selectedCiscoIp is not null ||
+            _accessPortAuditActive || HasScanQuery();
         _grid.CurrentCell = null;
         _grid.ClearSelection();
         var visibleCount = 0;
@@ -334,7 +421,7 @@ public sealed class NetworkScanControl : UserControl
                     .Contains(filter, StringComparison.CurrentCultureIgnoreCase));
             var matchesCisco = selectedCiscoIp is null || string.Equals(
                 row.Cells[6].FormattedValue?.ToString(), selectedCiscoIp, StringComparison.OrdinalIgnoreCase);
-            var matchesScanQuery = !_accessPortAuditActive || IsAccessPortMissingProtection(row);
+            var matchesScanQuery = !_accessPortAuditActive || MatchesScanConditions(row);
             row.Visible = matchesText && matchesCisco && matchesScanQuery;
             if (row.Visible) visibleCount++;
         }
@@ -343,18 +430,31 @@ public sealed class NetworkScanControl : UserControl
             : string.Empty;
     }
 
-    private static bool IsAccessPortMissingProtection(DataGridViewRow row)
+    private bool MatchesScanConditions(DataGridViewRow row)
     {
-        if (row.Tag is not NetworkScanEntry entry ||
-            !string.Equals(entry.InterfaceMode, "Access", StringComparison.OrdinalIgnoreCase)) return false;
+        if (row.Tag is not NetworkScanEntry entry) return false;
+        var interfaceMode = entry.InterfaceMode ?? string.Empty;
+        var selectedPortType = _portTypeFilter.SelectedIndex;
+        if (selectedPortType == 1 &&
+            !interfaceMode.Contains("Access", StringComparison.OrdinalIgnoreCase)) return false;
+        if (selectedPortType == 2 &&
+            !interfaceMode.Contains("Trunk", StringComparison.OrdinalIgnoreCase)) return false;
         var details = entry.PortDetails ?? string.Empty;
         var portFastEnabled = Regex.IsMatch(details, @"(?:^|;\s*)PortFast=Enabled(?:;|$)", RegexOptions.IgnoreCase);
         var errdisableEnabled = Regex.IsMatch(details, @"(?:^|;\s*)ErrDisableRecovery=Enabled(?:;|$)", RegexOptions.IgnoreCase);
-        return !portFastEnabled || !errdisableEnabled;
+        var conditions = new List<bool>();
+        if (_disabledPortFastFilter.Checked) conditions.Add(!portFastEnabled);
+        if (_errDisableRecoveryFilter.Checked) conditions.Add(!errdisableEnabled);
+        if (_missingDescriptionFilter.Checked) conditions.Add(string.IsNullOrWhiteSpace(entry.Description));
+        if (conditions.Count == 0) return selectedPortType > 0;
+        return _scanConditionOperator.SelectedItem?.ToString() == "AND"
+            ? conditions.All(value => value)
+            : conditions.Any(value => value);
     }
 
     private void ActivateAccessPortAudit()
     {
+        if (!HasScanQuery()) return;
         _accessPortAuditActive = true;
         _viewTabs.SelectedTab = _scanTab;
         ApplyTableFilter();
@@ -363,9 +463,34 @@ public sealed class NetworkScanControl : UserControl
     private void ClearScanFilters()
     {
         _accessPortAuditActive = false;
+        _disabledPortFastFilter.Checked = false;
+        _errDisableRecoveryFilter.Checked = false;
+        _missingDescriptionFilter.Checked = false;
+        _portTypeFilter.SelectedIndex = 0;
+        _scanConditionOperator.SelectedIndex = 0;
         _filterTextBox.Clear();
         if (_ciscoFilterCombo.Items.Count > 0) _ciscoFilterCombo.SelectedIndex = 0;
         ApplyTableFilter();
+    }
+
+    private void ScanConditionChanged()
+    {
+        var hasQuery = HasScanQuery();
+        _accessPortAuditButton.Enabled = !_isScanning && hasQuery;
+        if (!hasQuery) _accessPortAuditActive = false;
+        ApplyTableFilter();
+    }
+
+    private bool HasScanQuery() => _portTypeFilter.SelectedIndex > 0 ||
+        _disabledPortFastFilter.Checked || _errDisableRecoveryFilter.Checked || _missingDescriptionFilter.Checked;
+
+    private static void CenterRowControls(FlowLayoutPanel row)
+    {
+        foreach (Control control in row.Controls)
+        {
+            control.Anchor = AnchorStyles.None;
+            if (control is Label label) label.Padding = new Padding(0);
+        }
     }
 
     private void RefreshCiscoFilterOptions()
@@ -480,12 +605,241 @@ public sealed class NetworkScanControl : UserControl
                 LocalizationManager.B("پاک‌سازی کامل", "Clear content"), MessageBoxButtons.YesNo,
                 MessageBoxIcon.Warning) != DialogResult.Yes) return;
         _scanService.ClearStoredData();
+        _snapshotStore.Clear();
         _grid.Rows.Clear();
+        _changesGrid.Rows.Clear();
+        _dashboardCards.Controls.Clear();
         if (!string.IsNullOrWhiteSpace(_workbookPath) && File.Exists(_workbookPath)) File.Delete(_workbookPath);
         _openButton.Enabled = _saveButton.Enabled = false;
         RefreshCiscoFilterOptions();
         _statusLabel.Text = LocalizationManager.B("اطلاعات قبلی پاک شد؛ برای ساخت مجدد اسکن را اجرا کنید.",
             "Previous data was cleared. Run a scan to rebuild it.");
+    }
+
+    private void UpdateInsights(IReadOnlyCollection<NetworkScanEntry> entries)
+    {
+        var changes = _snapshotStore.CompareAndSave(entries);
+        _changesGrid.Rows.Clear();
+        foreach (var change in changes.OrderByDescending(x => x.At))
+            _changesGrid.Rows.Add(change.At.LocalDateTime.ToString("yyyy-MM-dd HH:mm:ss"),
+                change.Kind, change.Identity, change.Details);
+        var switches = entries.Select(x => x.SwitchIpAddress).Where(x => !string.IsNullOrWhiteSpace(x))
+            .Distinct(StringComparer.OrdinalIgnoreCase).Count();
+        var disconnected = entries.Count(x => x.Status is "Disconnected" or "قطع");
+        var access = entries.Count(x => (x.InterfaceMode ?? string.Empty).Contains("Access", StringComparison.OrdinalIgnoreCase));
+        var findings = entries.Count(x => AuditRuleEngine.Matches(x,
+            new AuditRule("", "Access", true, true, false, false)));
+        _dashboardCards.Controls.Clear();
+        _dashboardCards.RightToLeft = LocalizationManager.Current.IsRightToLeft
+            ? RightToLeft.Yes : RightToLeft.No;
+        AddCard(LocalizationManager.B("تجهیزات Cisco", "Cisco devices"), switches, Color.SteelBlue, () =>
+        { ClearScanFilters(); _viewTabs.SelectedTab = _scanTab; });
+        AddCard(LocalizationManager.B("Endpointها و پورت‌ها", "Endpoints and ports"), entries.Count, Color.Teal, () =>
+        { ClearScanFilters(); _viewTabs.SelectedTab = _scanTab; });
+        AddCard(LocalizationManager.B("پورت‌های Access", "Access ports"), access, Color.SeaGreen, () =>
+        { ClearScanFilters(); _portTypeFilter.SelectedIndex = 1; ActivateAccessPortAudit(); });
+        AddCard(LocalizationManager.B("نیازمند بررسی", "Requires review"), findings, Color.DarkOrange, () =>
+        {
+            ClearScanFilters(); _portTypeFilter.SelectedIndex = 1; _disabledPortFastFilter.Checked = true;
+            _errDisableRecoveryFilter.Checked = true; ActivateAccessPortAudit();
+        });
+        AddCard(LocalizationManager.B("قطع‌شده", "Disconnected"), disconnected, Color.Firebrick, () =>
+        { ClearScanFilters(); _filterTextBox.Text = LocalizationManager.B("قطع", "Disconnected"); _viewTabs.SelectedTab = _scanTab; });
+        AddCard(LocalizationManager.B("تغییرات اسکن", "Scan changes"), changes.Count, Color.MediumPurple,
+            () => _viewTabs.SelectedTab = _changesTab);
+
+        void AddCard(string title, int value, Color color, Action click)
+        {
+            var card = new Button
+            {
+                Text = $"{value:N0}\r\n{title}", Dock = DockStyle.Fill, Margin = new Padding(6),
+                FlatStyle = FlatStyle.Flat, BackColor = Color.White, ForeColor = color,
+                Font = new Font("Segoe UI", 10F, FontStyle.Bold), Cursor = Cursors.Hand,
+                TextAlign = ContentAlignment.MiddleCenter
+            };
+            card.FlatAppearance.BorderColor = color; card.FlatAppearance.BorderSize = 2;
+            card.Click += (_, _) => click();
+            _dashboardCards.Controls.Add(card, _dashboardCards.Controls.Count, 0);
+        }
+    }
+
+    private void RestoreRules()
+    {
+        try { if (File.Exists(_rulesPath)) _rules = JsonSerializer.Deserialize<List<AuditRule>>(File.ReadAllText(_rulesPath)) ?? []; }
+        catch { _rules = []; }
+        RefreshRuleList();
+    }
+
+    private void RefreshRuleList()
+    {
+        var selected = _savedRules.SelectedItem?.ToString();
+        _savedRules.BeginUpdate(); _savedRules.Items.Clear();
+        foreach (var rule in _rules) _savedRules.Items.Add(rule.Name);
+        if (selected is not null && _savedRules.Items.Contains(selected)) _savedRules.SelectedItem = selected;
+        _savedRules.EndUpdate();
+        _renameRuleButton.Enabled = _deleteRuleButton.Enabled = _savedRules.SelectedIndex >= 0;
+    }
+
+    private void SaveCurrentRule()
+    {
+        if (!HasScanQuery()) return;
+        using var prompt = new TextPromptDialog(LocalizationManager.B("ذخیره قانون ممیزی", "Save audit rule"),
+            LocalizationManager.B("نام قانون:", "Rule name:"),
+            string.Format(LocalizationManager.B("قانون {0}", "Rule {0}"), _rules.Count + 1));
+        if (prompt.ShowDialog(this) != DialogResult.OK) return;
+        var name = UniqueRuleName(prompt.Value);
+        var portType = _portTypeFilter.SelectedIndex switch { 1 => "Access", 2 => "Trunk", _ => "Any" };
+        _rules.Add(new(name, portType, _disabledPortFastFilter.Checked,
+            _errDisableRecoveryFilter.Checked, _missingDescriptionFilter.Checked, _scanConditionOperator.SelectedIndex == 1));
+        File.WriteAllText(_rulesPath, JsonSerializer.Serialize(_rules));
+        RefreshRuleList(); _savedRules.SelectedIndex = _rules.Count - 1;
+    }
+
+    private void RenameSelectedRule()
+    {
+        var index = _savedRules.SelectedIndex;
+        if (index < 0 || index >= _rules.Count) return;
+        using var prompt = new TextPromptDialog(LocalizationManager.B("تغییر نام قانون", "Rename audit rule"),
+            LocalizationManager.B("نام جدید:", "New name:"), _rules[index].Name);
+        if (prompt.ShowDialog(this) != DialogResult.OK) return;
+        _rules[index] = _rules[index] with { Name = UniqueRuleName(prompt.Value, index) };
+        PersistRules(); RefreshRuleList(); _savedRules.SelectedIndex = index;
+    }
+
+    private void DeleteSelectedRule()
+    {
+        var index = _savedRules.SelectedIndex;
+        if (index < 0 || index >= _rules.Count) return;
+        if (MessageBox.Show(this, string.Format(LocalizationManager.B("قانون «{0}» حذف شود؟",
+                "Delete rule '{0}'?"), _rules[index].Name), LocalizationManager.B("حذف قانون", "Delete rule"),
+                MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes) return;
+        _rules.RemoveAt(index); PersistRules(); RefreshRuleList();
+        if (_rules.Count > 0) _savedRules.SelectedIndex = Math.Min(index, _rules.Count - 1);
+    }
+
+    private string UniqueRuleName(string requested, int? ignoredIndex = null)
+    {
+        var baseName = requested.Trim(); var candidate = baseName; var suffix = 2;
+        while (_rules.Where((_, index) => index != ignoredIndex).Any(rule =>
+                   rule.Name.Equals(candidate, StringComparison.CurrentCultureIgnoreCase)))
+            candidate = $"{baseName} ({suffix++})";
+        return candidate;
+    }
+
+    private void PersistRules() => File.WriteAllText(_rulesPath, JsonSerializer.Serialize(_rules));
+
+    private void LoadSelectedRule()
+    {
+        if (_savedRules.SelectedIndex < 0 || _savedRules.SelectedIndex >= _rules.Count) return;
+        _renameRuleButton.Enabled = _deleteRuleButton.Enabled = true;
+        var rule = _rules[_savedRules.SelectedIndex];
+        _portTypeFilter.SelectedIndex = rule.PortType == "Access" ? 1 : rule.PortType == "Trunk" ? 2 : 0;
+        _disabledPortFastFilter.Checked = rule.MissingPortFast;
+        _errDisableRecoveryFilter.Checked = rule.MissingErrDisableRecovery;
+        _missingDescriptionFilter.Checked = rule.MissingDescription;
+        _scanConditionOperator.SelectedIndex = rule.UseAnd ? 1 : 0;
+    }
+
+    private List<NetworkScanEntry> SelectedPortEntries() => _grid.SelectedRows.Cast<DataGridViewRow>()
+        .Select(row => row.Tag as NetworkScanEntry)
+        .Where(entry => entry is not null && !string.IsNullOrWhiteSpace(entry.SwitchIpAddress) &&
+                        !string.IsNullOrWhiteSpace(entry.InterfaceName))
+        .Cast<NetworkScanEntry>().GroupBy(x => $"{x.SwitchIpAddress}|{InterfaceKey(x.InterfaceName!)}",
+            StringComparer.OrdinalIgnoreCase).Select(x => x.First()).ToList();
+
+    private async Task BulkRemediateAsync()
+    {
+        var entries = SelectedPortEntries();
+        if (entries.Count == 0) return;
+        using var optionsDialog = new BulkRemediationOptionsDialog(entries.Count);
+        if (optionsDialog.ShowDialog(this) != DialogResult.OK) return;
+        var options = optionsDialog.Options;
+        SetBusy(true); var succeeded = 0; var skipped = 0; var failed = 0; var rolledBack = 0;
+        try
+        {
+            foreach (var switchGroup in entries.GroupBy(x => x.SwitchIpAddress!, StringComparer.OrdinalIgnoreCase))
+            {
+                var groupEntries = switchGroup.ToList();
+                var switchName = groupEntries[0].SwitchName ?? switchGroup.Key;
+                var selectedActions = string.Join(", ", new[]
+                {
+                    options.EnablePortFast ? "PortFast" : null,
+                    options.EnableBpduGuard ? "BPDU Guard" : null,
+                    options.EnableErrDisableRecovery ? "ErrDisable Recovery" : null
+                }.Where(x => x is not null));
+                var preview = $"{switchName} ({switchGroup.Key})\r\n" +
+                    string.Join(Environment.NewLine, groupEntries.Select(x => $"• {x.InterfaceName}")) +
+                    Environment.NewLine + Environment.NewLine + selectedActions;
+                if (MessageBox.Show(this, preview + Environment.NewLine + Environment.NewLine +
+                        LocalizationManager.B("تغییرات این سوئیچ اعمال شوند؟", "Apply changes to this switch?"),
+                        LocalizationManager.B("تأیید جداگانه سوئیچ", "Per-switch confirmation"),
+                        MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes)
+                { skipped += groupEntries.Count; continue; }
+
+                var applied = new List<(PortManagementRequest Request, IReadOnlyList<string> Rollback)>();
+                PortManagementRequest? representative = null;
+                bool? previousRecovery = null;
+                try
+                {
+                    foreach (var entry in groupEntries)
+                    {
+                        var knownUplink = _connection.Links.Any(link => link.SourceIpAddress.Equals(entry.SwitchIpAddress,
+                            StringComparison.OrdinalIgnoreCase) && InterfaceKey(link.SourceInterface) == InterfaceKey(entry.InterfaceName!));
+                        var request = new PortManagementRequest(entry.SwitchIpAddress!, entry.SwitchName ?? entry.SwitchIpAddress!,
+                            entry.InterfaceName!, _connection.SshPort, _connection.Credential, knownUplink, entry.IpAddress, entry.MacAddress);
+                        representative ??= request;
+                        var snapshot = await _portManagementService.LoadAsync(request);
+                        var risk = PortRiskAssessment.Evaluate(snapshot, knownUplink);
+                        if (risk.Blocked || !snapshot.SupportsSwitchport || snapshot.IsTrunk) { skipped++; continue; }
+                        var plan = PortRemediationPlanner.Create(snapshot, options);
+                        if (plan.Commands.Count > 0)
+                        {
+                            var result = await _portManagementService.ApplyAsync(new(request, plan.Commands));
+                            applied.Add((request, plan.RollbackCommands));
+                            UpdatePortRows(result.VerifiedSnapshot);
+                        }
+                        succeeded++;
+                    }
+                    if (representative is not null && options.EnableErrDisableRecovery)
+                    {
+                        var recovery = await _portManagementService.LoadErrdisableRecoveryAsync(representative);
+                        previousRecovery = recovery.Enabled;
+                        if (!recovery.Enabled) await _portManagementService.ConfigureErrdisableRecoveryAsync(representative, true);
+                    }
+                    if (representative is not null && options.SaveConfiguration)
+                        await _portManagementService.SaveConfigurationAsync(representative);
+                }
+                catch (Exception ex)
+                {
+                    failed++;
+                    ApplicationLog.Write("ERROR", "BulkRemediation", $"Switch={switchGroup.Key}", ex);
+                    if (options.RollbackOnFailure)
+                    {
+                        foreach (var item in applied.AsEnumerable().Reverse())
+                        {
+                            try
+                            {
+                                if (item.Rollback.Count > 0) await _portManagementService.ApplyAsync(new(item.Request, item.Rollback));
+                                rolledBack++;
+                            }
+                            catch (Exception rollbackError)
+                            { ApplicationLog.Write("ERROR", "BulkRemediationRollback", item.Request.InterfaceName, rollbackError); }
+                        }
+                        if (representative is not null && previousRecovery == false)
+                            try { await _portManagementService.ConfigureErrdisableRecoveryAsync(representative, false); }
+                            catch (Exception rollbackError)
+                            { ApplicationLog.Write("ERROR", "BulkRemediationRollback", "ErrDisableRecovery", rollbackError); }
+                    }
+                }
+            }
+            MessageBox.Show(this, string.Format(LocalizationManager.B(
+                "موفق: {0}، ردشده/لغوشده: {1}، سوئیچ ناموفق: {2}، Rollback: {3}",
+                "Succeeded: {0}, skipped/cancelled: {1}, failed switches: {2}, rolled back: {3}"),
+                succeeded, skipped, failed, rolledBack),
+                LocalizationManager.B("اصلاح گروهی", "Bulk remediation"), MessageBoxButtons.OK,
+                failed > 0 ? MessageBoxIcon.Warning : MessageBoxIcon.Information);
+        }
+        finally { SetBusy(false); }
     }
 
     private void RestoreSettings()

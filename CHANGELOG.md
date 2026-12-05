@@ -2,6 +2,42 @@
 
 This file summarizes the important user-visible changes in Cisco Network Scanner releases.
 
+## 1.0.7 - 2026-12-05
+
+### Added
+
+- A network-scan dashboard with endpoint, Cisco-device, access-port, finding, and change summaries that link back
+  to the relevant filtered results.
+- Saved audit rules for port type, missing PortFast, missing errdisable recovery, missing descriptions, and
+  infrastructure-neighbor conditions, including rename and delete management.
+- Guarded bulk remediation for selected ports with risk assessment, command preview, per-switch confirmation,
+  optional configuration saving, and rollback of the affected switch when an operation fails.
+- Scan-to-scan change tracking for newly discovered, removed, and modified endpoints.
+- An optional local application passcode, startup and on-demand locking, and minimize-to-system-tray operation with
+  protected restore and explicit exit actions.
+- Automated tests covering Cisco output parsing, audit-rule matching, passcode hashing, remediation planning, and
+  port-risk assessment.
+- A fresh validated IEEE OUI registry in every installer, seeded as `ieee-oui.csv` in the application's local
+  registry cache for immediate offline manufacturer lookup.
+
+### Changed
+
+- Network-scan filters now support port type and multiple audit conditions, with vertically centered information,
+  filter, input, and action rows for consistent WinForms alignment.
+- Full device traversal is now an explicit saved preference and is disabled by default for new configurations.
+- Application lock, tray, scan insight, audit-rule, risk, and remediation text is synchronized across the English
+  and Persian language files while retaining English as the default and preserving saved language choices.
+- Release automation now downloads and validates the official IEEE OUI CSV and verifies that Setup packages it
+  before a release can be published.
+
+### Fixed
+
+- CDP detail parsing when `Port ID` appears after another field on the same comma-separated line.
+- Client MAC-address extraction from diagnostic output containing additional text around the address.
+- Infrastructure CDP ports being omitted from localized scan evidence.
+- Several horizontal WinForms rows where labels, checkboxes, inputs, combo boxes, and buttons were not aligned on
+  the same visual center line.
+
 ## 1.0.6 - 2026-12-03
 
 ### Added

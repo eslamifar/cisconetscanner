@@ -27,14 +27,30 @@ jobs:
         run: dotnet build CiscoTopology.slnx -c Release
       - name: Build Setup
         run: dotnet build setup/CiscoNetworkScanner.Setup.csproj -c Release
+      - name: Verify seeded IEEE OUI registry
+        shell: pwsh
+        run: |
+          $path = "setup/seed/ieee-oui.csv"
+          if (!(Test-Path $path)) { throw "Validated IEEE OUI registry is missing." }
+          $rows = @(Import-Csv $path)
+          if ($rows.Count -lt 1000) { throw "IEEE OUI registry is invalid or incomplete." }
+          if (!(Select-String -Path setup/CiscoNetworkScanner.iss -SimpleMatch 'DestDir: "{app}\Registries"; DestName: "ieee-oui.csv"')) {
+            throw "Setup does not seed ieee-oui.csv."
+          }
       - name: Create GitHub release
         if: startsWith(github.ref, 'refs/tags/')
         shell: pwsh
         run: |
+          $version = "${{ github.ref_name }}".TrimStart('v')
+          $changelog = Get-Content CHANGELOG.md -Raw
+          $match = [regex]::Match($changelog, "(?ms)^## $([regex]::Escape($version)) - .*?\r?\n\r?\n(.*?)(?=^## |\z)")
+          if (!$match.Success) { throw "CHANGELOG.md does not contain release notes for $version." }
+          $notes = $match.Groups[1].Value.Trim()
           if (gh release view "${{ github.ref_name }}" 2>$null) {
             gh release upload "${{ github.ref_name }}" artifacts/*-setup.exe --clobber
+            gh release edit "${{ github.ref_name }}" --title "Cisco Network Scanner $version" --notes $notes --latest
           } else {
-            gh release create "${{ github.ref_name }}" artifacts/*-setup.exe --generate-notes --verify-tag
+            gh release create "${{ github.ref_name }}" artifacts/*-setup.exe --title "Cisco Network Scanner $version" --notes $notes --verify-tag --latest
           }
         env:
           GH_TOKEN: ${{ github.token }}

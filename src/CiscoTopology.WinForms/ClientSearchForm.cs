@@ -254,10 +254,15 @@ public sealed class ClientSearchForm : BrandedForm
             var mac = rawMessage[(position + marker.Length)..].Split('؛')[0];
             _resolvedMacLabel.Text = LocalizationManager.B($"MAC مبنا: {mac}", $"Reference MAC: {mac}");
         }
-        else if (rawMessage.Contains(" به MAC ", StringComparison.Ordinal))
+        else
         {
-            var mac = rawMessage.Split(" به MAC ")[1].Split(' ')[0];
-            _resolvedMacLabel.Text = LocalizationManager.B($"MAC مبنا: {mac}", $"Reference MAC: {mac}");
+            var macMatch = Regex.Match(rawMessage,
+                @"\sبه MAC\s(?<mac>(?:[0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}|[0-9A-Fa-f]{4}(?:\.[0-9A-Fa-f]{4}){2})(?:\s|\.|$)");
+            if (macMatch.Success)
+            {
+                var mac = macMatch.Groups["mac"].Value;
+                _resolvedMacLabel.Text = LocalizationManager.B($"MAC مبنا: {mac}", $"Reference MAC: {mac}");
+            }
         }
     });
 

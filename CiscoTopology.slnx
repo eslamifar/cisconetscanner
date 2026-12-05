@@ -7,4 +7,7 @@
   <Folder Name="/setup/">
     <Project Path="setup/CiscoNetworkScanner.Setup.csproj" />
   </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/CiscoTopology.WinForms.Tests/CiscoTopology.WinForms.Tests.csproj" />
+  </Folder>
 </Solution>

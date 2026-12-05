@@ -38,6 +38,7 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Files]
 Source: "..\artifacts\publish\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "seed\ieee-oui.csv"; DestDir: "{app}\Registries"; DestName: "ieee-oui.csv"; Flags: ignoreversion
 
 [Icons]
 Name: "{autoprograms}\Cisco Network Scanner"; Filename: "{app}\{#MyAppExeName}"
