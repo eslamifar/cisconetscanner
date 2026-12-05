@@ -7,7 +7,7 @@
 Cisco Network Scanner is a Windows desktop application for discovering Cisco switches, validating SSH access,
 building a persistent MAC address inventory, and locating a client device on the most likely physical switch port.
 
-Current stable version: **1.0.7**
+Current stable version: **1.0.8**
 
 ## Features
 

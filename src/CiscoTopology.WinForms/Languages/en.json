@@ -30,10 +30,6 @@
     "ذخیره تنظیمات پس از موفقیت هر سوئیچ": "Save after each switch succeeds",
     "Rollback تغییرات همان سوئیچ در صورت خطا": "Rollback that switch on failure",
     "ادامه و پیش‌نمایش": "Continue to preview", "تأیید جداگانه سوئیچ": "Per-switch confirmation",
-    "برنامه همچنان فعال است": "Application is still running", "برای خروج کامل از منوی Tray استفاده کنید.": "Use the tray menu to exit completely.",
-    "آماده‌ی جست‌وجو": "Ready to search", "CIDR شبکه را وارد کنید.": "Enter the network CIDR.",
-    "اطلاعات اتصال را وارد کنید.": "Enter connection information.", "MAC مبنا: —": "Reference MAC: —",
-    "نام / IP / MAC:": "Name / IP / MAC:", "ردیابی دستگاه: در دسترس": "Device Tracking: REACHABLE",
-    "کشف شبکه سیسکو": "Cisco Network Scanner", "نگاشت DHCP Snooping": "DHCP Snooping Binding"
+    "برنامه همچنان فعال است": "Application is still running", "برای خروج کامل از منوی Tray استفاده کنید.": "Use the tray menu to exit completely."
   }
 }

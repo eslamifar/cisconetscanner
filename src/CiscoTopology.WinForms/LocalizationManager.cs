@@ -117,14 +117,22 @@ public static class LocalizationManager
                 {
                     using var document = JsonDocument.Parse(File.ReadAllText(file));
                     var root = document.RootElement;
-                    var strings = root.GetProperty("strings").EnumerateObject()
+                    var properties = root.GetProperty("strings").EnumerateObject().ToList();
+                    var duplicate = properties.GroupBy(x => x.Name, StringComparer.Ordinal)
+                        .FirstOrDefault(x => x.Count() > 1);
+                    if (duplicate is not null)
+                        throw new InvalidDataException($"Language file '{Path.GetFileName(file)}' contains duplicate key '{duplicate.Key}'.");
+                    var strings = properties
                         .ToDictionary(x => x.Name, x => x.Value.GetString() ?? x.Name);
                     result.Add(new(root.GetProperty("code").GetString()!, root.GetProperty("displayName").GetString()!,
                         root.TryGetProperty("rightToLeft", out var rtl) && rtl.GetBoolean(), strings));
                 }
-                catch { }
+                catch (Exception ex)
+                {
+                    ApplicationLog.Write("ERROR", "Localization", $"Failed to load language file '{file}'.", ex);
+                }
         if (result.Count == 0)
-            result.Add(new("fa", "فارسی", true, new Dictionary<string, string>()));
+            result.Add(new("en", "English", false, new Dictionary<string, string>()));
         return result.OrderBy(x => x.DisplayName).ToList();
     }
 

@@ -19,7 +19,7 @@
     "Application locked": "برنامه قفل است", "Manage passcode": "مدیریت Passcode", "Risk level: {0}": "سطح ریسک: {0}",
     "Management-sensitive port": "پورت حساس مدیریتی", "Known uplink": "Uplink شناخته‌شده", "Trunk port": "پورت Trunk",
     "EtherChannel member": "عضو EtherChannel", "Has a CDP/LLDP neighbor": "همسایه CDP/LLDP دارد",
-    "Bulk remediation preview": "پیش‌نمایش اصلاح گروهی", "Low": "کم", "High risk": "زیاد",
+    "Bulk remediation preview": "پیش‌نمایش اصلاح گروهی", "High risk": "زیاد",
     "Rename": "تغییر نام", "Delete rule": "حذف قانون", "Rule name:": "نام قانون:", "New name:": "نام جدید:",
     "Save audit rule": "ذخیره قانون ممیزی", "Rename audit rule": "تغییر نام قانون", "Send to tray": "انتقال به Tray",
     "Show application": "نمایش برنامه", "Exit completely": "خروج کامل", "Confirm exit": "تأیید خروج",
@@ -28,10 +28,6 @@
     "Save after each switch succeeds": "ذخیره تنظیمات پس از موفقیت هر سوئیچ",
     "Rollback that switch on failure": "Rollback تغییرات همان سوئیچ در صورت خطا",
     "Continue to preview": "ادامه و پیش‌نمایش", "Per-switch confirmation": "تأیید جداگانه سوئیچ",
-    "Application is still running": "برنامه همچنان فعال است", "Use the tray menu to exit completely.": "برای خروج کامل از منوی Tray استفاده کنید.",
-    "Ready to search": "آماده‌ی جست‌وجو", "Enter the network CIDR.": "CIDR شبکه را وارد کنید.",
-    "Enter connection information.": "اطلاعات اتصال را وارد کنید.", "Reference MAC: —": "MAC مبنا: —",
-    "Name / IP / MAC:": "نام / IP / MAC:", "Device Tracking: REACHABLE": "ردیابی دستگاه: در دسترس",
-    "Cisco Network Scanner": "کشف شبکه سیسکو", "DHCP Snooping Binding": "نگاشت DHCP Snooping"
+    "Application is still running": "برنامه همچنان فعال است", "Use the tray menu to exit completely.": "برای خروج کامل از منوی Tray استفاده کنید."
   }
 }

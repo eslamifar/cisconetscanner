@@ -2,6 +2,22 @@
 
 This file summarizes the important user-visible changes in Cisco Network Scanner releases.
 
+## 1.0.8 - 2026-12-05
+
+### Added
+
+- Automated localization validation that rejects malformed language files, duplicate translation keys, missing
+  metadata, or missing English and Persian definitions before a release can be built.
+
+### Changed
+
+- Language-loading failures are now recorded in the application log instead of being silently ignored.
+
+### Fixed
+
+- English disappearing from the language selector in 1.0.7 because duplicate keys prevented the English and
+  Persian JSON definitions from loading and forced the application into its Persian fallback.
+
 ## 1.0.7 - 2026-12-05
 
 ### Added
