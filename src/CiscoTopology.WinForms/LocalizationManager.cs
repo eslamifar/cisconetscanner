@@ -91,7 +91,10 @@ public static class LocalizationManager
         if (root is Form form) form.RightToLeftLayout = Current.IsRightToLeft;
         if (root is TabControl tabs) tabs.RightToLeftLayout = Current.IsRightToLeft;
         if (root is FlowLayoutPanel flow)
+        {
+            flow.RightToLeft = RightToLeft.No;
             flow.FlowDirection = Current.IsRightToLeft ? FlowDirection.RightToLeft : FlowDirection.LeftToRight;
+        }
         if (root is DataGridView grid)
         {
             grid.RightToLeft = direction;

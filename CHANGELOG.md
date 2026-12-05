@@ -2,6 +2,30 @@
 
 This file summarizes the important user-visible changes in Cisco Network Scanner releases.
 
+## 1.0.9 - 2026-12-05
+
+### Added
+
+- Single-instance operation: launching the application again now activates the existing window, or requests the
+  passcode before restoring it from the system tray.
+- A dedicated Quit command in the main toolbar, separated from the Lock and Send to tray commands.
+- Setup-aware actions for upgrading, repairing or reinstalling the same version, and downgrading with an explicit
+  warning and confirmation.
+
+### Changed
+
+- The Network Scan workspace now allocates 40 percent of its height to the tabbed controls and 60 percent to the
+  results table, while retaining a practical minimum height for the upper section.
+- Scan filters and saved-rule actions are arranged across three evenly spaced, vertically centered rows with clearer
+  Persian labels for port types, logical operators, saved rules, and missing descriptions.
+- Flow-layout direction handling is synchronized for English LTR and Persian RTL layouts.
+
+### Fixed
+
+- The passcode dialog appearing near the upper-left corner instead of centered on the active display.
+- Restoring the application from the tray or activating it from a second launch not reliably bringing its window to
+  the foreground.
+
 ## 1.0.8 - 2026-12-05
 
 ### Added

@@ -16,6 +16,13 @@ static class Program
         ApplicationLog.Initialize();
         RegisterGlobalExceptionHandlers();
 
+        using var singleInstance = new SingleInstanceCoordinator();
+        if (!singleInstance.IsPrimaryInstance)
+        {
+            singleInstance.ActivatePrimaryInstance();
+            return;
+        }
+
         try
         {
             LocalizationManager.Initialize();
@@ -33,7 +40,10 @@ static class Program
 
             using var provider = services.BuildServiceProvider();
             RemoteErrorReporter.RequestUpload();
-            System.Windows.Forms.Application.Run(provider.GetRequiredService<ConnectionForm>());
+            using var mainForm = provider.GetRequiredService<ConnectionForm>();
+            _ = mainForm.Handle;
+            singleInstance.ListenForActivation(mainForm, mainForm.ActivateFromSecondInstance);
+            System.Windows.Forms.Application.Run(mainForm);
             ApplicationLog.Write("INFO", "Application", "Application closed normally.");
         }
         catch (Exception ex)

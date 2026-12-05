@@ -1,6 +1,7 @@
 using System.Net;
 using System.Diagnostics;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using CiscoTopology.Application;
 
 namespace CiscoTopology.WinForms;
@@ -27,6 +28,9 @@ public sealed class ConnectionForm : BrandedForm
     private readonly ToolStripComboBox _languageCombo = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 115 };
     private readonly ToolStripButton _lockButton = new();
     private readonly ToolStripButton _trayButton = new();
+    private readonly ToolStripButton _quitButton = new();
+    private readonly ToolStripLabel _lockTraySeparator = new("|");
+    private readonly ToolStripLabel _trayQuitSeparator = new("|");
     private readonly NotifyIcon _trayIcon = new();
     private readonly ContextMenuStrip _trayMenu = new();
     private readonly ToolStripMenuItem _trayShowItem = new();
@@ -351,8 +355,12 @@ public sealed class ConnectionForm : BrandedForm
         _toolbar.Items.Add(new ToolStripSeparator());
         _lockButton.Click += (_, _) => LockApplication();
         _toolbar.Items.Add(_lockButton);
+        _toolbar.Items.Add(_lockTraySeparator);
         _toolbar.Items.Add(_trayButton);
         _trayButton.Click += (_, _) => HideToTray();
+        _toolbar.Items.Add(_trayQuitSeparator);
+        _toolbar.Items.Add(_quitButton);
+        _quitButton.Click += (_, _) => RequestCompleteExit();
     }
 
     private void LanguageChanged(object? sender, EventArgs e)
@@ -363,6 +371,7 @@ public sealed class ConnectionForm : BrandedForm
         _openLogsButton.Text = LocalizationManager.T("باز کردن پوشه لاگ‌ها");
         _lockButton.Text = LocalizationManager.B("قفل برنامه", "Lock application");
         _trayButton.Text = LocalizationManager.B("انتقال به Tray", "Send to tray");
+        _quitButton.Text = LocalizationManager.B("خروج", "Quit");
         _trayShowItem.Text = LocalizationManager.B("نمایش برنامه", "Show application");
         _trayLockItem.Text = LocalizationManager.B("قفل برنامه", "Lock application");
         _trayExitItem.Text = LocalizationManager.B("خروج کامل", "Exit completely");
@@ -417,8 +426,28 @@ public sealed class ConnectionForm : BrandedForm
         Show();
         WindowState = FormWindowState.Normal;
         Activate();
+        BringToFront();
+        SetForegroundWindow(Handle);
         return true;
     }
+
+    public void ActivateFromSecondInstance()
+    {
+        if (!Visible || !ShowInTaskbar)
+        {
+            RestoreFromTray(requirePasscode: true);
+            return;
+        }
+
+        WindowState = FormWindowState.Normal;
+        Activate();
+        BringToFront();
+        SetForegroundWindow(Handle);
+    }
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetForegroundWindow(IntPtr windowHandle);
 
     private void RequestCompleteExit()
     {

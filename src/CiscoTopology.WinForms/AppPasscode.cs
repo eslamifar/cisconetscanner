@@ -70,7 +70,7 @@ internal sealed class PasscodeDialog : BrandedForm
         _create = create;
         Text = LocalizationManager.B(create ? "تنظیم Passcode" : "برنامه قفل است",
             create ? "Set passcode" : "Application locked");
-        StartPosition = FormStartPosition.CenterParent;
+        StartPosition = FormStartPosition.Manual;
         Size = new Size(430, create ? 235 : 180);
         MinimumSize = Size; MaximumSize = Size; ShowInTaskbar = false;
         var layout = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(18), ColumnCount = 2 };
@@ -87,6 +87,15 @@ internal sealed class PasscodeDialog : BrandedForm
         layout.Controls.Add(actions, 0, create ? 2 : 1); layout.SetColumnSpan(actions, 2);
         ok.Click += (_, _) => ValidateAndClose();
         Controls.Add(layout); AcceptButton = ok; CancelButton = cancel;
+    }
+
+    protected override void OnLoad(EventArgs e)
+    {
+        base.OnLoad(e);
+        var screen = Owner is null ? Screen.FromPoint(Cursor.Position) : Screen.FromControl(Owner);
+        var area = screen.WorkingArea;
+        Location = new Point(area.Left + Math.Max(0, (area.Width - Width) / 2),
+            area.Top + Math.Max(0, (area.Height - Height) / 2));
     }
 
     private void ValidateAndClose()

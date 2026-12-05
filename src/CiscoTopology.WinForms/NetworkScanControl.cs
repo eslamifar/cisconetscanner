@@ -60,6 +60,7 @@ public sealed class NetworkScanControl : UserControl
     private readonly Button _saveRuleButton = new() { AutoSize = true, Height = 30 };
     private readonly Button _renameRuleButton = new() { AutoSize = true, Height = 30, Enabled = false };
     private readonly Button _deleteRuleButton = new() { AutoSize = true, Height = 30, Enabled = false };
+    private readonly Label _savedRulesLabel = new() { AutoSize = true, Margin = new Padding(8, 5, 2, 5) };
     private readonly ComboBox _savedRules = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 170 };
     private readonly Button _bulkRemediateButton = new() { AutoSize = true, Height = 30, Enabled = false };
     private readonly Button _accessPortAuditButton = new() { AutoSize = true, Height = 30, Margin = new Padding(5), Enabled = false };
@@ -78,7 +79,11 @@ public sealed class NetworkScanControl : UserControl
     };
     private readonly FlowLayoutPanel _auditPanel = new()
     {
-        Dock = DockStyle.Fill, AutoSize = true, WrapContents = true, Padding = new Padding(0, 2, 0, 0)
+        Dock = DockStyle.Fill, AutoSize = true, WrapContents = true, Padding = new Padding(0, 4, 0, 4)
+    };
+    private readonly FlowLayoutPanel _ruleActionsPanel = new()
+    {
+        Dock = DockStyle.Fill, AutoSize = true, WrapContents = true, Padding = new Padding(0, 4, 0, 4)
     };
     private readonly Label _scanQueryStatusLabel = new() { AutoSize = true, ForeColor = Color.DimGray, Padding = new Padding(8, 6, 0, 0) };
     private readonly System.Windows.Forms.Timer _autoRefreshTimer = new() { Interval = 30_000 };
@@ -153,9 +158,10 @@ public sealed class NetworkScanControl : UserControl
         _clearContentButton.Text = LocalizationManager.B("پاک‌سازی اطلاعات", "Clear content");
         SetInternalTabTexts();
         var root = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(12), ColumnCount = 1, RowCount = 3 };
-        root.RowStyles.Add(new RowStyle(SizeType.Absolute, 152));
+        root.RowStyles.Add(new RowStyle(SizeType.Percent, 40));
         root.RowStyles.Add(new RowStyle(SizeType.Absolute, 30));
-        root.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        root.RowStyles.Add(new RowStyle(SizeType.Percent, 60));
+        _viewTabs.MinimumSize = new Size(0, 230);
 
         var networkLayout = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(8), ColumnCount = 1, RowCount = 2 };
         networkLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
@@ -189,13 +195,14 @@ public sealed class NetworkScanControl : UserControl
         networkLayout.Controls.Add(inputs);
         _networkTab.Controls.Add(networkLayout);
 
-        var scanLayout = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(8), ColumnCount = 1, RowCount = 2 };
+        var scanLayout = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(8), ColumnCount = 1, RowCount = 3 };
+        scanLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         scanLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         scanLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         var filterPanel = new FlowLayoutPanel
         {
             Dock = DockStyle.Fill, AutoSize = true, WrapContents = false,
-            FlowDirection = FlowDirection.RightToLeft, Padding = new Padding(0, 1, 0, 1)
+            FlowDirection = FlowDirection.RightToLeft, Padding = new Padding(0, 4, 0, 4)
         };
         filterPanel.Controls.Add(new Label
         {
@@ -215,6 +222,7 @@ public sealed class NetworkScanControl : UserControl
         foreach (Control control in filterPanel.Controls)
         {
             control.Anchor = AnchorStyles.None;
+            control.Margin = new Padding(6, 4, 6, 4);
             if (control is Label label) label.Padding = new Padding(0);
         }
         scanLayout.Controls.Add(filterPanel);
@@ -230,14 +238,17 @@ public sealed class NetworkScanControl : UserControl
         _auditPanel.Controls.Add(_conditionOperatorLabel);
         _auditPanel.Controls.Add(_scanConditionOperator);
         _auditPanel.Controls.Add(_accessPortAuditButton);
-        _auditPanel.Controls.Add(_saveRuleButton);
-        _auditPanel.Controls.Add(_savedRules);
-        _auditPanel.Controls.Add(_renameRuleButton);
-        _auditPanel.Controls.Add(_deleteRuleButton);
-        _auditPanel.Controls.Add(_bulkRemediateButton);
-        _auditPanel.Controls.Add(_scanQueryStatusLabel);
+        _ruleActionsPanel.Controls.Add(_saveRuleButton);
+        _ruleActionsPanel.Controls.Add(_savedRulesLabel);
+        _ruleActionsPanel.Controls.Add(_savedRules);
+        _ruleActionsPanel.Controls.Add(_renameRuleButton);
+        _ruleActionsPanel.Controls.Add(_deleteRuleButton);
+        _ruleActionsPanel.Controls.Add(_bulkRemediateButton);
+        _ruleActionsPanel.Controls.Add(_scanQueryStatusLabel);
         CenterRowControls(_auditPanel);
+        CenterRowControls(_ruleActionsPanel);
         scanLayout.Controls.Add(_auditPanel);
+        scanLayout.Controls.Add(_ruleActionsPanel);
         _scanTab.Controls.Add(scanLayout);
         _viewTabs.TabPages.Add(_networkTab);
         for (var index = 0; index < 6; index++)
@@ -271,9 +282,10 @@ public sealed class NetworkScanControl : UserControl
         _portTypeFilterLabel.Text = LocalizationManager.B("نوع پورت:", "Port type:");
         _disabledPortFastFilter.Text = LocalizationManager.B("PortFast غیرفعال", "Disabled PortFast");
         _errDisableRecoveryFilter.Text = LocalizationManager.B("ErrDisable Recovery غیرفعال", "Disabled ErrDisable Recovery");
-        _missingDescriptionFilter.Text = LocalizationManager.B("بدون Description", "Missing description");
+        _missingDescriptionFilter.Text = LocalizationManager.B("بدون توضیحات پورت", "Missing port description");
         _conditionOperatorLabel.Text = LocalizationManager.B("شرط:", "Condition:");
         _saveRuleButton.Text = LocalizationManager.B("ذخیره قانون", "Save rule");
+        _savedRulesLabel.Text = LocalizationManager.B("قوانین ذخیره‌شده:", "Saved rules:");
         _renameRuleButton.Text = LocalizationManager.B("تغییر نام", "Rename");
         _deleteRuleButton.Text = LocalizationManager.B("حذف قانون", "Delete rule");
         _bulkRemediateButton.Text = LocalizationManager.B("اصلاح گروهی", "Bulk remediation");
@@ -281,10 +293,20 @@ public sealed class NetworkScanControl : UserControl
         _portTypeFilter.Items.Clear();
         _portTypeFilter.Items.AddRange([
             LocalizationManager.B("همه", "Any"),
-            LocalizationManager.B("Access", "Access"),
-            LocalizationManager.B("Trunk", "Trunk")]);
+            LocalizationManager.B("دسترسی (Access)", "Access"),
+            LocalizationManager.B("ترانک (Trunk)", "Trunk")]);
         _portTypeFilter.SelectedIndex = Math.Min(selectedPortType, _portTypeFilter.Items.Count - 1);
+        var selectedOperator = Math.Max(0, _scanConditionOperator.SelectedIndex);
+        _scanConditionOperator.Items.Clear();
+        _scanConditionOperator.Items.AddRange([
+            LocalizationManager.B("یا (OR)", "OR"),
+            LocalizationManager.B("و (AND)", "AND")]);
+        _scanConditionOperator.SelectedIndex = Math.Min(selectedOperator, _scanConditionOperator.Items.Count - 1);
+        _auditPanel.RightToLeft = RightToLeft.No;
         _auditPanel.FlowDirection = LocalizationManager.Current.IsRightToLeft
+            ? FlowDirection.RightToLeft : FlowDirection.LeftToRight;
+        _ruleActionsPanel.RightToLeft = RightToLeft.No;
+        _ruleActionsPanel.FlowDirection = LocalizationManager.Current.IsRightToLeft
             ? FlowDirection.RightToLeft : FlowDirection.LeftToRight;
         if (!_accessPortAuditActive) _scanQueryStatusLabel.Text = string.Empty;
     }
@@ -447,7 +469,7 @@ public sealed class NetworkScanControl : UserControl
         if (_errDisableRecoveryFilter.Checked) conditions.Add(!errdisableEnabled);
         if (_missingDescriptionFilter.Checked) conditions.Add(string.IsNullOrWhiteSpace(entry.Description));
         if (conditions.Count == 0) return selectedPortType > 0;
-        return _scanConditionOperator.SelectedItem?.ToString() == "AND"
+        return _scanConditionOperator.SelectedIndex == 1
             ? conditions.All(value => value)
             : conditions.Any(value => value);
     }
@@ -489,6 +511,7 @@ public sealed class NetworkScanControl : UserControl
         foreach (Control control in row.Controls)
         {
             control.Anchor = AnchorStyles.None;
+            control.Margin = new Padding(6, 4, 6, 4);
             if (control is Label label) label.Padding = new Padding(0);
         }
     }
