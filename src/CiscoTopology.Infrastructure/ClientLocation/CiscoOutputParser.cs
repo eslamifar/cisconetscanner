@@ -8,7 +8,11 @@ internal static partial class CiscoOutputParser
     public static bool TryNormalizeTarget(string target, out string? ipAddress, out string? macAddress)
     {
         target = target.Trim();
-        if (IPAddress.TryParse(target, out var ip) && ip.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork)
+        // IPAddress.TryParse also accepts legacy undotted integer/octal input. A numeric-only
+        // twelve-digit string is a valid MAC and must not be interpreted as a noncanonical IP.
+        if (IPAddress.TryParse(target, out var ip) &&
+            ip.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork &&
+            StringComparer.Ordinal.Equals(target, ip.ToString()))
         {
             ipAddress = ip.ToString();
             macAddress = null;

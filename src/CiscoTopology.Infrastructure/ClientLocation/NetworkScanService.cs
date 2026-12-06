@@ -88,7 +88,7 @@ public sealed class NetworkScanService(
                         PortLocationPolicy.IsAccess(InterfaceMode(x, command.Links)) &&
                         !PortLocationPolicy.IsPath(x.DeviceIpAddress, x.InterfaceName, InterfaceMode(x, command.Links), command.Links))
             .Select(x => MacKey(x.MacAddress)).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        foreach (var binding in bindings.Where(x => x.Value.Any(mac => activeEndpointMacs.Contains(MacKey(mac)))))
+        foreach (var binding in bindings.Where(x => x.Value.Any(row => activeEndpointMacs.Contains(MacKey(row.MacAddress)))))
             foundAddresses.TryAdd(binding.Key, 0);
 
         var names = await ResolveNames(foundAddresses.Keys, command.DomainName, cancellationToken);
@@ -97,13 +97,18 @@ public sealed class NetworkScanService(
         foreach (var ip in foundAddresses.Keys.OrderBy(IpSortKey, StringComparer.Ordinal))
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var observed = bindings.TryGetValue(ip, out var fromSwitches) ? fromSwitches.AsEnumerable() : [];
+            bindings.TryGetValue(ip, out var fromSwitches);
             var localMac = fromSwitches is null || pingReplies.ContainsKey(ip) ? LocalNetworkMacResolver.Resolve(ip) : null;
-            if (localMac is not null) observed = observed.Append(localMac);
-            var mac = PortLocationPolicy.UniqueMac(observed, out var conflicting);
-            var decision = conflicting ? new PortDecision<MacInventoryEntry>(PortLocationState.Ambiguous, null,
+            var identity = CiscoIpMacEvidence.Resolve(fromSwitches ?? [], localMac);
+            var mac = identity.MacAddress;
+            var decision = identity.Conflicting ? new PortDecision<MacInventoryEntry>(PortLocationState.Ambiguous, null,
                 PortLocationPolicy.ConflictingBindings) : mac is not null ? Locate(mac) :
                 new(PortLocationState.Unknown, null, PortLocationPolicy.Insufficient);
+            if (decision is { State: PortLocationState.Verified, Candidate: { } candidate } &&
+                !identity.Corroborates(candidate.DeviceIpAddress, candidate.InterfaceName, candidate.Vlan))
+                decision = new(PortLocationState.Unknown, null, PortLocationPolicy.Insufficient);
+            if (identity.StaticHints.Count > 0 && decision.State != PortLocationState.Verified)
+                mac = null; // An administrative binding alone does not establish a current IP-to-MAC match.
             var status = pingReplies.ContainsKey(ip) ? "فعال" :
                 decision.State == PortLocationState.Verified ? "فعال روی پورت" : "نامشخص";
             entries.Add(CreateDeviceEntry(names.GetValueOrDefault(ip) ?? ip, ip, mac, decision, status));
@@ -358,12 +363,12 @@ public sealed class NetworkScanService(
         return result;
     }
 
-    private Dictionary<string, HashSet<string>> ReadBindings(
+    private Dictionary<string, HashSet<CiscoIpMacObservation>> ReadBindings(
         NetworkScanCommand command,
         IProgress<ClientLocationProgress>? progress,
         CancellationToken cancellationToken)
     {
-        var result = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
+        var result = new Dictionary<string, HashSet<CiscoIpMacObservation>>(StringComparer.OrdinalIgnoreCase);
         var index = 0;
         foreach (var deviceIp in command.DeviceIpAddresses.Distinct(StringComparer.OrdinalIgnoreCase))
         {
@@ -373,17 +378,16 @@ public sealed class NetworkScanService(
             {
                 using var session = new CiscoCommandSession(deviceIp, command.SshPort,
                     credentialStore.Get(deviceIp) ?? command.Credential);
-                var outputs = new[]
+                var observations = CiscoIpMacEvidence.Read(deviceIp, null, query =>
                 {
-                    session.Run("show ip arp", TimeSpan.FromSeconds(35)),
-                    TryRun(session, "show device-tracking database"),
-                    TryRun(session, "show ip dhcp snooping binding")
-                };
-                foreach (var binding in outputs.SelectMany(CiscoOutputParser.ParseIpMacBindings))
+                    cancellationToken.ThrowIfCancellationRequested();
+                    return TryRun(session, query);
+                });
+                foreach (var binding in observations)
                 {
-                    if (!result.TryGetValue(binding.IpAddress, out var macs))
-                        result[binding.IpAddress] = macs = new(StringComparer.OrdinalIgnoreCase);
-                    macs.Add(binding.MacAddress);
+                    if (!result.TryGetValue(binding.IpAddress, out var rows))
+                        result[binding.IpAddress] = rows = [];
+                    rows.Add(binding);
                 }
             }
             catch (Exception ex) when (ex is not OperationCanceledException)

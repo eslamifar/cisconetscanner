@@ -47,11 +47,13 @@ public sealed class CiscoClientLocator(
             targetIp = ResolveHostName(target);
 
         // A cached switch/port can prioritize reads, but never establishes the current identity of an IP/name.
+        CiscoIpMacResolution? identity = null;
         if (targetMac is null && targetIp is not null)
         {
             var localMac = LocalNetworkMacResolver.Resolve(targetIp);
-            targetMac = ResolveMac(devices, targetIp, localMac, command, progress, cancellationToken, out var conflicting);
-            if (conflicting)
+            identity = ResolveMac(devices, targetIp, localMac, command, progress, cancellationToken);
+            targetMac = identity.MacAddress;
+            if (identity.Conflicting)
             {
                 Report(progress, PortLocationPolicy.ConflictingBindings, devices.Count, devices.Count);
                 return [];
@@ -78,7 +80,7 @@ public sealed class CiscoClientLocator(
                     PortLocationPolicy.Label(PortLocationState.LastSeen), PortLocationPolicy.Label(PortLocationState.LastSeen)),
                 false, false, PortLocationPolicy.IsPath(x.DeviceIpAddress, x.InterfaceName, "", command.KnownLinks))));
 
-        var locations = FinalizeLocations(observations, readDevices.Count == devices.Count, devices.Count, progress);
+        var locations = FinalizeLocations(observations, readDevices.Count == devices.Count, devices.Count, progress, identity);
         if (locations.Any(x => x.IsLikelyAttachment))
             locationCache.Save(new(target, targetIp, CiscoOutputParser.FormatMac(targetMac), locations, DateTimeOffset.UtcNow));
         return locations;
@@ -145,10 +147,14 @@ public sealed class CiscoClientLocator(
     private sealed record SearchObservation(ClientLocationResult Location, bool Live, bool Connected, bool IsPath);
 
     private static IReadOnlyCollection<ClientLocationResult> FinalizeLocations(
-        List<SearchObservation> observations, bool complete, int deviceCount, IProgress<ClientLocationProgress>? progress)
+        List<SearchObservation> observations, bool complete, int deviceCount, IProgress<ClientLocationProgress>? progress,
+        CiscoIpMacResolution? identity)
     {
         var decision = PortLocationPolicy.Decide(observations, x => new(x.Location.DeviceIpAddress,
             x.Location.InterfaceName, x.Location.Vlan, x.Location.InterfaceMode, x.Live, x.Connected, x.IsPath), complete);
+        if (decision is { State: PortLocationState.Verified, Candidate.Location: var candidate } &&
+            identity?.Corroborates(candidate.DeviceIpAddress, candidate.InterfaceName, candidate.Vlan) == false)
+            decision = new(PortLocationState.Unknown, null, PortLocationPolicy.Insufficient);
         var locations = observations.Select(x =>
         {
             var verified = decision.State == PortLocationState.Verified && ReferenceEquals(x, decision.Candidate);
@@ -297,15 +303,14 @@ public sealed class CiscoClientLocator(
         return devices;
     }
 
-    private string? ResolveMac(
+    private CiscoIpMacResolution ResolveMac(
         IReadOnlyCollection<string> devices, string targetIp, string? localMac, LocateClientCommand command,
-        IProgress<ClientLocationProgress>? progress, CancellationToken cancellationToken, out bool conflicting)
+        IProgress<ClientLocationProgress>? progress, CancellationToken cancellationToken)
     {
-        conflicting = false;
+        var identity = CiscoIpMacEvidence.Resolve([], localMac);
         for (var pass = 1; pass <= 2; pass++)
         {
-            var observations = new List<string>();
-            if (localMac is not null) observations.Add(localMac);
+            var observations = new List<CiscoIpMacObservation>();
             var checkedCount = 0;
             foreach (var deviceIp in devices)
             {
@@ -316,21 +321,11 @@ public sealed class CiscoClientLocator(
                     using var session = OpenSession(deviceIp, command);
                     // Probe only on a retry when existing live queries yielded no mapping anywhere.
                     if (pass > 1) TryRun(session, $"ping {targetIp} repeat 2 timeout 1");
-                    var commands = new[]
-                    {
-                        $"show ip arp {targetIp}", $"show ip arp vrf all | include {targetIp}",
-                        $"show device-tracking database | include {targetIp}",
-                        $"show ip dhcp snooping binding | include {targetIp}"
-                    };
-                    foreach (var query in commands)
+                    observations.AddRange(CiscoIpMacEvidence.Read(deviceIp, targetIp, query =>
                     {
                         cancellationToken.ThrowIfCancellationRequested();
-                        var output = TryRun(session, query);
-                        if (query == commands[0] && IsInvalidCommand(output))
-                            output = TryRun(session, $"show ip arp | include {targetIp}");
-                        observations.AddRange(CiscoOutputParser.ParseIpMacBindings(output)
-                            .Where(binding => binding.IpAddress == targetIp).Select(binding => binding.MacAddress));
-                    }
+                        return TryRun(session, query);
+                    }));
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {
@@ -338,10 +333,10 @@ public sealed class CiscoClientLocator(
                 }
             }
 
-            var mac = PortLocationPolicy.UniqueMac(observations, out conflicting);
-            if (mac is not null || conflicting) return mac;
+            identity = CiscoIpMacEvidence.Resolve(observations, localMac);
+            if (identity.MacAddress is not null || identity.Conflicting) break;
         }
-        return null;
+        return identity;
     }
 
     private List<SearchObservation> FindMac(
