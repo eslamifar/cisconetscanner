@@ -11,6 +11,7 @@ public sealed class ClientSearchForm : BrandedForm
     private readonly IClientLocator _clientLocator;
     private readonly IPortManagementService _portManagementService;
     private ConnectionOptions _connection;
+    private readonly PortObservationState _portObservations;
     private readonly TextBox _targetTextBox = new()
     {
         PlaceholderText = "نام، IP یا MAC؛ مثال: PC-01 یا 192.168.1.25 یا 0011.2233.4455",
@@ -30,12 +31,13 @@ public sealed class ClientSearchForm : BrandedForm
     private readonly List<string> _diagnosticLines = [];
     private CancellationTokenSource? _operationCancellation;
 
-    public ClientSearchForm(IClientLocator clientLocator, IPortManagementService portManagementService,
-        ConnectionOptions connection)
+    internal ClientSearchForm(IClientLocator clientLocator, IPortManagementService portManagementService,
+        ConnectionOptions connection, PortObservationState portObservations)
     {
         _clientLocator = clientLocator;
         _portManagementService = portManagementService;
         _connection = connection;
+        _portObservations = portObservations;
         InitializeForm();
         BuildLayout();
         ConfigureResultsGrid();
@@ -47,6 +49,7 @@ public sealed class ClientSearchForm : BrandedForm
         _copyDiagnosticsButton.Click += CopyDiagnosticsButtonClick;
         _resultsGrid.CellClick += ResultsGridCellClick;
         _resultsGrid.CellDoubleClick += ResultsGridCellDoubleClick;
+        _portObservations.Changed += UpdateResultRows;
     }
 
     private void InitializeForm()
@@ -121,6 +124,7 @@ public sealed class ClientSearchForm : BrandedForm
         _resultsGrid.Columns.Add("Detection", "تشخیص");
         _resultsGrid.Columns.Add("Confidence", "سطح اطمینان");
         _resultsGrid.Columns.Add("Evidence", "شواهد");
+        _resultsGrid.Columns.Add("PortState", "وضعیت لینک پورت");
     }
 
     private void ConfigureDevicesGrid()
@@ -161,6 +165,7 @@ public sealed class ClientSearchForm : BrandedForm
         BeginDiagnosticReport();
         _resolvedMacLabel.Text = LocalizationManager.B("MAC مبنا: در حال محاسبه...", "Reference MAC: resolving...");
         var progress = CreateProgress();
+        var portRevision = _portObservations.Revision;
         var command = new LocateClientCommand(_connection.SeedIpAddress, _connection.SshPort,
             _connection.Credential, _targetTextBox.Text.Trim(), false,
             KnownDeviceIpAddresses: _connection.AccessibleIpAddresses);
@@ -170,8 +175,10 @@ public sealed class ClientSearchForm : BrandedForm
         {
             var results = await _clientLocator.LocateAsync(command, progress, _operationCancellation!.Token);
             var firstLikelyRow = -1;
+            var resultsRequiringVerification = 0;
             foreach (var result in results)
             {
+                var refreshed = _portObservations.ChangedSince(result.DeviceIpAddress, result.InterfaceName, portRevision);
                 var rowIndex = _resultsGrid.Rows.Add(result.DeviceName, result.DeviceIpAddress, result.InterfaceName,
                     TranslateMode(result.InterfaceMode), result.Vlan, result.MacAddress, result.IpAddress ?? string.Empty,
                     result.IsLikelyAttachment ? LocalizationManager.B("محل احتمالی اتصال", "Likely attachment point") :
@@ -180,7 +187,12 @@ public sealed class ClientSearchForm : BrandedForm
                         : LocalizationManager.B("کاندید تأییدنشده", "Unverified candidate"),
                     TranslateConfidence(result.ConfidenceLevel), TranslateEvidence(result.Evidence));
                 _resultsGrid.Rows[rowIndex].Tag = result;
-                if (result.IsLikelyAttachment)
+                if (refreshed is not null)
+                {
+                    ApplyObservation(_resultsGrid.Rows[rowIndex], result, refreshed);
+                    resultsRequiringVerification++;
+                }
+                else if (result.IsLikelyAttachment)
                 {
                     _resultsGrid.Rows[rowIndex].DefaultCellStyle.BackColor = Color.LightGreen;
                     if (firstLikelyRow < 0) firstLikelyRow = rowIndex;
@@ -196,6 +208,7 @@ public sealed class ClientSearchForm : BrandedForm
             _statusLabel.Text = results.Count == 0
                 ? LocalizationManager.B("مکان MAC روی هیچ‌کدام از تجهیزات پیدا نشد؛ جزئیات مراحل را بررسی کنید.",
                     "The MAC was not found on any device; review the search details.")
+                : resultsRequiringVerification > 0 ? LocalizationManager.T(PortObservation.RecheckEvidence)
                 : LocalizationManager.B($"{results.Count} نتیجه پیدا شد؛ بیشترین سطح اطمینان: {results.First().ConfidenceLevel}.",
                     $"{results.Count} results found; highest confidence: {TranslateConfidence(results.First().ConfidenceLevel)}.");
             if (results.Count == 0 && _resolvedMacLabel.Text.Contains("در حال محاسبه", StringComparison.Ordinal))
@@ -205,7 +218,7 @@ public sealed class ClientSearchForm : BrandedForm
         catch (Exception ex)
         {
                 _statusLabel.Text = LocalizationManager.B("جست‌وجو ناموفق بود.", "Search failed.");
-            MessageBox.Show(ex.Message, LocalizationManager.B("خطا", "Error"), MessageBoxButtons.OK, MessageBoxIcon.Error);
+            MessageBox.Show(LocalizationManager.T(ex.Message), LocalizationManager.B("خطا", "Error"), MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
         finally { EndOperation(); }
     }
@@ -324,25 +337,42 @@ public sealed class ClientSearchForm : BrandedForm
         var knownUplink = _connection.Links.Any(link =>
             link.SourceIpAddress.Equals(result.DeviceIpAddress, StringComparison.OrdinalIgnoreCase) &&
             InterfaceKey(link.SourceInterface) == InterfaceKey(result.InterfaceName));
+        var verified = result.IsLikelyAttachment && result.ConfidenceLevel == "تأییدشده";
         var request = new PortManagementRequest(result.DeviceIpAddress, result.DeviceName, result.InterfaceName,
-            _connection.SshPort, _connection.Credential, knownUplink, result.IpAddress, result.MacAddress);
+            _connection.SshPort, _connection.Credential, knownUplink, verified ? result.IpAddress : null,
+            verified ? result.MacAddress : null);
         using var dialog = new PortManagementForm(_portManagementService, request);
-        dialog.SnapshotChanged += snapshot => UpdateResultRow(e.RowIndex, snapshot);
+        dialog.SnapshotChanged += _portObservations.Publish;
         dialog.ShowDialog(this);
     }
 
-    private void UpdateResultRow(int rowIndex, PortSnapshot snapshot)
+    private void UpdateResultRows(PortObservation observation)
     {
-        if (rowIndex < 0 || rowIndex >= _resultsGrid.Rows.Count ||
-            _resultsGrid.Rows[rowIndex].Tag is not ClientLocationResult result) return;
+        var changed = false;
+        foreach (DataGridViewRow row in _resultsGrid.Rows)
+        {
+            if (row.Tag is not ClientLocationResult result || !observation.Matches(result.DeviceIpAddress, result.InterfaceName))
+                continue;
+            ApplyObservation(row, result, observation);
+            changed = true;
+        }
+        if (changed) _statusLabel.Text = LocalizationManager.T(PortObservation.RecheckEvidence);
+    }
 
-        var mode = snapshot.IsTrunk ? "Trunk" : snapshot.SupportsSwitchport ? "Access" : "Routed";
-        var vlanMatch = Regex.Match(snapshot.Switchport,
-            snapshot.IsTrunk ? @"(?im)^\s*Trunking Native Mode VLAN:\s*(\d+)" : @"(?im)^\s*Access Mode VLAN:\s*(\d+)");
-        var vlan = vlanMatch.Success ? vlanMatch.Groups[1].Value : result.Vlan;
-        _resultsGrid.Rows[rowIndex].Cells["Mode"].Value = TranslateMode(mode);
-        _resultsGrid.Rows[rowIndex].Cells["Vlan"].Value = vlan;
-        _resultsGrid.Rows[rowIndex].Tag = result with { InterfaceMode = mode, Vlan = vlan };
+    private static void ApplyObservation(DataGridViewRow row, ClientLocationResult result, PortObservation observation)
+    {
+        var updated = observation.Apply(result);
+        row.Tag = updated;
+        row.Cells["Mode"].Value = LocalizationManager.T(updated.InterfaceMode);
+        row.Cells["Vlan"].Value = string.Empty;
+        row.Cells["Detection"].Value = LocalizationManager.T(PortObservation.Unverified);
+        row.Cells["Confidence"].Value = TranslateConfidence(updated.ConfidenceLevel);
+        row.Cells["Evidence"].Value = TranslateEvidence(updated.Evidence);
+        var state = LocalizationManager.T(observation.LinkLabel);
+        row.Cells["PortState"].Value = observation.AccessVlan is { } vlan
+            ? $"{state}; {string.Format(LocalizationManager.T("VLAN دسترسی: {0}"), vlan)}"
+            : state;
+        row.DefaultCellStyle.BackColor = Color.Empty;
     }
 
     private void RefreshDevicesGrid()
@@ -387,7 +417,7 @@ public sealed class ClientSearchForm : BrandedForm
         "بالا" or "High" => LocalizationManager.B("بالا", "High"),
         "متوسط" or "Medium" => LocalizationManager.B("متوسط", "Medium"),
         "پایین" or "Low" => LocalizationManager.B("پایین", "Low"),
-        _ => value
+        _ => LocalizationManager.T(value)
     };
 
     private static string TranslateEvidence(string value) => string.Join(LocalizationManager.B("؛ ", "; "), value
@@ -415,6 +445,18 @@ public sealed class ClientSearchForm : BrandedForm
         _backButton.Enabled = !busy;
         _cancelButton.Enabled = busy;
         UseWaitCursor = busy;
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+        {
+            _portObservations.Changed -= UpdateResultRows;
+            _operationCancellation?.Cancel();
+            _operationCancellation?.Dispose();
+            _operationCancellation = null;
+        }
+        base.Dispose(disposing);
     }
 
     protected override void OnFormClosing(FormClosingEventArgs e)

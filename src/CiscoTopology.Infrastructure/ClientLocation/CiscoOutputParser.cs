@@ -1,4 +1,4 @@
-using System.Net;
+﻿using System.Net;
 using System.Text.RegularExpressions;
 
 namespace CiscoTopology.Infrastructure.ClientLocation;
@@ -45,16 +45,13 @@ internal static partial class CiscoOutputParser
         return string.Join(" | ", parts);
     }
 
-    public static string? ParseArpMac(string output, string ipAddress)
-    {
-        foreach (var line in output.Replace("\r", string.Empty).Split('\n'))
-        {
-            if (!line.Contains(ipAddress, StringComparison.OrdinalIgnoreCase)) continue;
-            var match = MacRegex().Match(line);
-            if (match.Success) return NormalizeMac(match.Value);
-        }
-        return null;
-    }
+    public static string? ParseArpMac(string output, string ipAddress) =>
+        PortLocationPolicy.UniqueMac(ParseIpMacBindings(output)
+            .Where(x => x.IpAddress == ipAddress).Select(x => x.MacAddress), out _);
+
+    public static bool IsMacTableOutput(string output) =>
+        Regex.IsMatch(output, @"(?im)^\s*(?:(?:vlan\s+)?mac address\s+type\s+ports?\b|(?:dynamic\s+)?mac address table\s*$|total mac addresses for this criterion\s*:)") ||
+        ParseAllMacTable(output).Count > 0;
 
     public static IReadOnlyCollection<MacTableEntry> ParseMacTable(string output, string macAddress)
     {

@@ -31,17 +31,8 @@ public sealed class NetworkScanService(
         if (addresses.Count > 65536)
             throw new ArgumentException("برای جلوگیری از اسکن بسیار سنگین، مجموع آدرس‌های شبکه‌ها نباید بیشتر از 65536 باشد.");
 
-        progress?.Report(new("در حال دریافت نگاشت‌های IP/MAC از Ciscoها", 0, command.DeviceIpAddresses.Count));
-        var bindings = await Task.Run(() => ReadBindings(command, progress, cancellationToken), cancellationToken);
-        var livePorts = await Task.Run(() => ReadLivePortInventory(command, progress, cancellationToken), cancellationToken);
-        var storedInventory = macInventory.GetAll();
-        var refreshedDevices = livePorts.Entries.Select(x => x.DeviceIpAddress).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var inventory = livePorts.Entries.Concat(storedInventory.Where(x => !refreshedDevices.Contains(x.DeviceIpAddress))).ToList();
-        if (livePorts.FailedDeviceCount == 0 && livePorts.Entries.Count > 0) macInventory.Replace(livePorts.Entries);
-
         var foundAddresses = new ConcurrentDictionary<string, byte>(StringComparer.OrdinalIgnoreCase);
-        foreach (var binding in bindings.Where(x => networks.Any(network => network.Contains(x.Key))))
-            foundAddresses.TryAdd(binding.Key, 0);
+        var pingReplies = new ConcurrentDictionary<string, byte>(StringComparer.OrdinalIgnoreCase);
         var completed = 0;
         await Parallel.ForEachAsync(addresses, new ParallelOptions
         {
@@ -54,7 +45,11 @@ public sealed class NetworkScanService(
                 using var ping = new Ping();
                 token.ThrowIfCancellationRequested();
                 var reply = await ping.SendPingAsync(ip, 700);
-                if (reply.Status == IPStatus.Success) foundAddresses.TryAdd(ip.ToString(), 0);
+                if (reply.Status == IPStatus.Success)
+                {
+                    pingReplies.TryAdd(ip.ToString(), 0);
+                    foundAddresses.TryAdd(ip.ToString(), 0);
+                }
             }
             catch (Exception ex) when (ex is PingException or SocketException) { }
             var current = Interlocked.Increment(ref completed);
@@ -62,12 +57,38 @@ public sealed class NetworkScanService(
                 progress?.Report(new($"اسکن IPها: {current} از {addresses.Count}", current, addresses.Count));
         });
 
+        progress?.Report(new("در حال دریافت نگاشت‌های IP/MAC از Ciscoها", 0, command.DeviceIpAddresses.Count));
+        var bindings = await Task.Run(() => ReadBindings(command, progress, cancellationToken), cancellationToken);
+        var livePorts = await Task.Run(() => ReadLivePortInventory(command, progress, cancellationToken), cancellationToken);
+        var storedInventory = macInventory.GetAll();
+        var requestedDevices = command.DeviceIpAddresses.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var complete = requestedDevices.SetEquals(livePorts.ReadDevices);
+        var current = livePorts.Entries.ToLookup(x => MacKey(x.MacAddress), StringComparer.OrdinalIgnoreCase);
+        var previous = storedInventory.Where(x => requestedDevices.Contains(x.DeviceIpAddress) &&
+                    !livePorts.ReadDevices.Contains(x.DeviceIpAddress))
+            .OrderByDescending(x => x.CapturedAt)
+            .ToLookup(x => MacKey(x.MacAddress), StringComparer.OrdinalIgnoreCase);
+        if (complete && requestedDevices.Count > 0) macInventory.Replace(livePorts.Entries);
+
+        PortDecision<MacInventoryEntry> Locate(string mac) => PortLocationPolicy.Decide(
+            current[MacKey(mac)].Concat(previous[MacKey(mac)]), entry =>
+            {
+                var mode = InterfaceMode(entry, command.Links);
+                return new(entry.DeviceIpAddress, entry.InterfaceName, entry.Vlan, mode,
+                    livePorts.ReadDevices.Contains(entry.DeviceIpAddress),
+                    livePorts.ActivePorts.Contains(PhysicalPortKey(entry.DeviceIpAddress, entry.InterfaceName)),
+                    PortLocationPolicy.IsPath(entry.DeviceIpAddress, entry.InterfaceName, mode, command.Links));
+            }, complete);
+
+        foreach (var binding in bindings.Where(x => networks.Any(network => network.Contains(x.Key))))
+            foundAddresses.TryAdd(binding.Key, 0);
+
         var activeEndpointMacs = livePorts.Entries
             .Where(x => livePorts.ActivePorts.Contains(PhysicalPortKey(x.DeviceIpAddress, x.InterfaceName)) &&
-                        !IsInfrastructure(x, command.Links) &&
-                        !x.InterfaceName.StartsWith("Po", StringComparison.OrdinalIgnoreCase))
+                        PortLocationPolicy.IsAccess(InterfaceMode(x, command.Links)) &&
+                        !PortLocationPolicy.IsPath(x.DeviceIpAddress, x.InterfaceName, InterfaceMode(x, command.Links), command.Links))
             .Select(x => MacKey(x.MacAddress)).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        foreach (var binding in bindings.Where(x => activeEndpointMacs.Contains(MacKey(x.Value))))
+        foreach (var binding in bindings.Where(x => x.Value.Any(mac => activeEndpointMacs.Contains(MacKey(mac)))))
             foundAddresses.TryAdd(binding.Key, 0);
 
         var names = await ResolveNames(foundAddresses.Keys, command.DomainName, cancellationToken);
@@ -76,41 +97,35 @@ public sealed class NetworkScanService(
         foreach (var ip in foundAddresses.Keys.OrderBy(IpSortKey, StringComparer.Ordinal))
         {
             cancellationToken.ThrowIfCancellationRequested();
-            bindings.TryGetValue(ip, out var mac);
-            mac ??= LocalNetworkMacResolver.Resolve(ip);
-            var inventoryEntries = mac is null ? [] : inventory.Where(x => MacKey(x.MacAddress) == MacKey(mac)).ToList();
-            var best = inventoryEntries.OrderByDescending(x => CandidateScore(x, command.Links)).FirstOrDefault();
-            var confidence = best is null ? "نامشخص" : CandidateScore(best, command.Links) >= 70 ? "متوسط" : "پایین";
-            var evidence = best is null ? "رکوردی در پایگاه MAC پیدا نشد" :
-                IsInfrastructure(best, command.Links) ? "MAC روی مسیر بین تجهیزات دیده شد" : "MAC روی پورت غیرزیرساختی پایگاه دیده شد";
-            entries.Add(new(
-                names.GetValueOrDefault(ip) ?? ip,
-                ip,
-                mac is null ? null : CiscoOutputParser.FormatMac(mac),
-                best?.Vlan,
-                best is null ? null : InterfaceMode(best, command.Links),
-                best?.InterfaceName,
-                best?.DeviceIpAddress,
-                best?.DeviceName,
-                confidence,
-                evidence,
-                "فعال",
-                scannedAt,
-                best?.Description,
-                best?.PortDetails));
+            var observed = bindings.TryGetValue(ip, out var fromSwitches) ? fromSwitches.AsEnumerable() : [];
+            var localMac = fromSwitches is null || pingReplies.ContainsKey(ip) ? LocalNetworkMacResolver.Resolve(ip) : null;
+            if (localMac is not null) observed = observed.Append(localMac);
+            var mac = PortLocationPolicy.UniqueMac(observed, out var conflicting);
+            var decision = conflicting ? new PortDecision<MacInventoryEntry>(PortLocationState.Ambiguous, null,
+                PortLocationPolicy.ConflictingBindings) : mac is not null ? Locate(mac) :
+                new(PortLocationState.Unknown, null, PortLocationPolicy.Insufficient);
+            var status = pingReplies.ContainsKey(ip) ? "فعال" :
+                decision.State == PortLocationState.Verified ? "فعال روی پورت" : "نامشخص";
+            entries.Add(CreateDeviceEntry(names.GetValueOrDefault(ip) ?? ip, ip, mac, decision, status));
         }
 
         var representedMacs = entries.Where(x => !string.IsNullOrWhiteSpace(x.MacAddress))
             .Select(x => MacKey(x.MacAddress!)).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        foreach (var group in livePorts.Entries
-                     .Where(x => activeEndpointMacs.Contains(MacKey(x.MacAddress)) && !representedMacs.Contains(MacKey(x.MacAddress)))
-                     .GroupBy(x => MacKey(x.MacAddress), StringComparer.OrdinalIgnoreCase))
+        foreach (var mac in activeEndpointMacs.Where(mac => !representedMacs.Contains(mac)))
         {
-            var best = group.OrderByDescending(x => CandidateScore(x, command.Links)).First();
-            entries.Add(new(CiscoOutputParser.FormatMac(group.Key), string.Empty,
-                CiscoOutputParser.FormatMac(group.Key), best.Vlan, InterfaceMode(best, command.Links), best.InterfaceName,
-                best.DeviceIpAddress, best.DeviceName, "متوسط", "MAC روی پورت متصل دیده شد؛ IP پیدا نشد",
-                "فعال روی پورت", scannedAt, best.Description, best.PortDetails));
+            var decision = Locate(mac);
+            entries.Add(CreateDeviceEntry(CiscoOutputParser.FormatMac(mac), string.Empty, mac, decision,
+                decision.State == PortLocationState.Verified ? "فعال روی پورت" : "نامشخص"));
+        }
+
+        NetworkScanEntry CreateDeviceEntry(string name, string ip, string? mac,
+            PortDecision<MacInventoryEntry> decision, string status)
+        {
+            var best = decision.Candidate;
+            return new(name, ip, mac is null ? null : CiscoOutputParser.FormatMac(mac), best?.Vlan,
+                best is null ? null : InterfaceMode(best, command.Links), best?.InterfaceName, best?.DeviceIpAddress,
+                best?.DeviceName, PortLocationPolicy.Label(decision.State), decision.Reason, status,
+                best?.CapturedAt ?? scannedAt, best?.Description, best?.PortDetails);
         }
 
         foreach (var port in livePorts.Ports.Where(x =>
@@ -120,7 +135,7 @@ public sealed class NetworkScanService(
                 string.Empty, null, port.Vlan,
                 InterfaceMode(port.InterfaceName, port.DeviceIpAddress, port.Vlan, port.PortDetails, command.Links),
                 port.InterfaceName, port.DeviceIpAddress,
-                port.DeviceName, "نامشخص", "پورت متصل است؛ MAC و IP پیدا نشد", "فعال روی پورت",
+                port.DeviceName, "نامشخص", "وضعیت لینک پورت", "فعال روی پورت",
                 scannedAt, port.Description, port.PortDetails, true));
         }
 
@@ -134,17 +149,8 @@ public sealed class NetworkScanService(
                 "پورت در حال حاضر متصل نیست", "قطع", scannedAt, port.Description, port.PortDetails, true));
         }
 
-        // Keep a summary row only when the physical port has no concrete MAC/device row.
-        // Multiple IP aliases for the same MAC on one port are one physical attachment.
-        var concretePortKeys = entries.Where(x => !x.IsPortSummary && !string.IsNullOrWhiteSpace(x.SwitchIpAddress) &&
-                                                  !string.IsNullOrWhiteSpace(x.InterfaceName))
-            .Select(x => PhysicalPortKey(x.SwitchIpAddress!, x.InterfaceName!))
-            .ToHashSet(StringComparer.OrdinalIgnoreCase);
-        entries.RemoveAll(x => x.IsPortSummary && !string.IsNullOrWhiteSpace(x.SwitchIpAddress) &&
-                               !string.IsNullOrWhiteSpace(x.InterfaceName) &&
-                               concretePortKeys.Contains(PhysicalPortKey(x.SwitchIpAddress!, x.InterfaceName!)));
         entries = entries.GroupBy(x => x.IsPortSummary || string.IsNullOrWhiteSpace(x.MacAddress)
-                ? $"summary|{x.SwitchIpAddress}|{InterfaceKey(x.InterfaceName ?? string.Empty)}|{x.DeviceName}"
+                ? $"summary|{x.SwitchIpAddress}|{InterfaceKey(x.InterfaceName ?? string.Empty)}|{x.DeviceName}|{x.IpAddress}"
                 : $"device|{x.SwitchIpAddress}|{InterfaceKey(x.InterfaceName ?? string.Empty)}|{MacKey(x.MacAddress)}",
                 StringComparer.OrdinalIgnoreCase)
             .Select(group => group.OrderByDescending(x => !string.IsNullOrWhiteSpace(x.IpAddress))
@@ -156,7 +162,16 @@ public sealed class NetworkScanService(
             livePorts.Ports.Count, portSummaryCount,
             livePorts.Ports.Select(x => x.DeviceIpAddress).Distinct(StringComparer.OrdinalIgnoreCase).Count());
 
-        var workbookPath = SaveWorkbook(entries, networks);
+        // The live UI retains port summaries so they can reappear when an endpoint is invalidated.
+        // Excel is a point-in-time export and does not duplicate verified port rows.
+        var verifiedPortKeys = entries.Where(x => !x.IsPortSummary &&
+                x.ConfidenceLevel == PortLocationPolicy.Label(PortLocationState.Verified) &&
+                x.SwitchIpAddress is not null && x.InterfaceName is not null)
+            .Select(x => PhysicalPortKey(x.SwitchIpAddress!, x.InterfaceName!))
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var workbookEntries = entries.Where(x => !x.IsPortSummary || x.SwitchIpAddress is null || x.InterfaceName is null ||
+            !verifiedPortKeys.Contains(PhysicalPortKey(x.SwitchIpAddress, x.InterfaceName))).ToList();
+        var workbookPath = SaveWorkbook(workbookEntries, networks);
         progress?.Report(new($"اسکن کامل شد؛ {entries.Count} دستگاه در فایل Excel ثبت شد.", entries.Count, addresses.Count));
         return new(entries, addresses.Count, workbookPath);
     }
@@ -167,7 +182,7 @@ public sealed class NetworkScanService(
         var entries = new List<MacInventoryEntry>();
         var activePorts = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var portInventory = new List<PortInventory>();
-        var failed = 0;
+        var readDevices = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var index = 0;
         foreach (var deviceIp in command.DeviceIpAddresses.Distinct(StringComparer.OrdinalIgnoreCase))
         {
@@ -204,9 +219,11 @@ public sealed class NetworkScanService(
                 foreach (var port in connectedPorts)
                     activePorts.Add(PhysicalPortKey(deviceIp, port.InterfaceName));
                 var macOutput = session.Run("show mac address-table", TimeSpan.FromSeconds(45));
+                if (!CiscoOutputParser.IsMacTableOutput(macOutput))
+                    macOutput = session.Run("show mac-address-table", TimeSpan.FromSeconds(45));
+                if (!CiscoOutputParser.IsMacTableOutput(macOutput) || allPorts.Count == 0)
+                    throw new InvalidOperationException("The switch did not return recognizable MAC and interface tables.");
                 var deviceEntries = CiscoOutputParser.ParseAllMacTable(macOutput);
-                if (deviceEntries.Count == 0)
-                    deviceEntries = CiscoOutputParser.ParseAllMacTable(session.Run("show mac-address-table", TimeSpan.FromSeconds(45)));
                 entries.AddRange(deviceEntries.Select(x => new MacInventoryEntry(hostname, deviceIp, x.InterfaceName,
                     x.Vlan, CiscoOutputParser.FormatMac(x.MacAddress), DateTimeOffset.UtcNow,
                     allPorts.FirstOrDefault(port => InterfaceKey(port.InterfaceName) == InterfaceKey(x.InterfaceName))?.Description,
@@ -214,14 +231,14 @@ public sealed class NetworkScanService(
                 portInventory.AddRange(allPorts.Select(port => new PortInventory(hostname, deviceIp,
                     port.InterfaceName, port.Status, port.Vlan, port.Duplex, port.Speed, port.MediaType,
                     port.Description, port.PortDetails)));
+                readDevices.Add(deviceIp);
             }
-            catch (Exception ex)
+            catch (Exception ex) when (ex is not OperationCanceledException)
             {
-                failed++;
                 logger.LogWarning(ex, "Could not inspect live ports on {DeviceIp}", deviceIp);
             }
         }
-        return new(entries, activePorts, portInventory, failed);
+        return new(entries, activePorts, portInventory, readDevices);
     }
 
     private static IReadOnlyCollection<InterfaceStatus> ParseInterfaceStatuses(string output)
@@ -341,12 +358,12 @@ public sealed class NetworkScanService(
         return result;
     }
 
-    private Dictionary<string, string> ReadBindings(
+    private Dictionary<string, HashSet<string>> ReadBindings(
         NetworkScanCommand command,
         IProgress<ClientLocationProgress>? progress,
         CancellationToken cancellationToken)
     {
-        var result = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var result = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
         var index = 0;
         foreach (var deviceIp in command.DeviceIpAddresses.Distinct(StringComparer.OrdinalIgnoreCase))
         {
@@ -363,9 +380,13 @@ public sealed class NetworkScanService(
                     TryRun(session, "show ip dhcp snooping binding")
                 };
                 foreach (var binding in outputs.SelectMany(CiscoOutputParser.ParseIpMacBindings))
-                    result[binding.IpAddress] = binding.MacAddress;
+                {
+                    if (!result.TryGetValue(binding.IpAddress, out var macs))
+                        result[binding.IpAddress] = macs = new(StringComparer.OrdinalIgnoreCase);
+                    macs.Add(binding.MacAddress);
+                }
             }
-            catch (Exception ex)
+            catch (Exception ex) when (ex is not OperationCanceledException)
             {
                 logger.LogWarning(ex, "Could not read bulk IP/MAC bindings from {DeviceIp}", deviceIp);
             }
@@ -495,7 +516,7 @@ public sealed class NetworkScanService(
             .Where(x => !string.IsNullOrWhiteSpace(x.MacAddress) &&
                         !string.IsNullOrWhiteSpace(x.SwitchIpAddress) &&
                         !string.IsNullOrWhiteSpace(x.InterfaceName) &&
-                        x.ConfidenceLevel is not ("پایین" or "نامشخص"))
+                        x.ConfidenceLevel == PortLocationPolicy.Label(PortLocationState.Verified))
             .GroupBy(x => PhysicalPortKey(x.SwitchIpAddress!, x.InterfaceName!), StringComparer.OrdinalIgnoreCase)
             .Where(x => x.Select(y => MacKey(y.MacAddress!)).Distinct(StringComparer.OrdinalIgnoreCase).Count() == 1)
             .ToDictionary(x => x.Key, x => MacKey(x.First().MacAddress!), StringComparer.OrdinalIgnoreCase);
@@ -630,33 +651,14 @@ public sealed class NetworkScanService(
     private static string InterfaceMode(string interfaceName, string deviceIp, string? vlan, string? portDetails,
         IReadOnlyCollection<DiscoveredCiscoLink> links)
     {
-        var operationalMode = System.Text.RegularExpressions.Regex.Match(portDetails ?? string.Empty,
-            @"(?:^|;\s*)Operational Mode:\s*([^;]+)",
-            System.Text.RegularExpressions.RegexOptions.IgnoreCase).Groups[1].Value;
-        if (operationalMode.Contains("trunk", StringComparison.OrdinalIgnoreCase)) return "Trunk";
-        if (operationalMode.Contains("access", StringComparison.OrdinalIgnoreCase)) return "Access";
-        if (interfaceName.StartsWith("Po", StringComparison.OrdinalIgnoreCase)) return "Port-channel";
-        if (IsInfrastructurePort(deviceIp, interfaceName, links)) return "Trunk/Path";
-        return vlan?.Equals("trunk", StringComparison.OrdinalIgnoreCase) == true ? "Trunk" : "Access";
+        var mode = PortLocationPolicy.InventoryMode(portDetails);
+        if (PortLocationPolicy.IsPath(deviceIp, interfaceName, mode, links))
+            return mode == "Trunk" || vlan?.Equals("trunk", StringComparison.OrdinalIgnoreCase) == true
+                ? "Trunk" : "Trunk/Path";
+        return vlan?.Equals("trunk", StringComparison.OrdinalIgnoreCase) == true ? "Trunk" : mode;
     }
 
-    private static int CandidateScore(MacInventoryEntry entry, IReadOnlyCollection<DiscoveredCiscoLink> links) =>
-        (IsInfrastructure(entry, links) ? -100 : 80) + (entry.InterfaceName.StartsWith("Po", StringComparison.OrdinalIgnoreCase) ? -60 : 20);
-
-    private static bool IsInfrastructure(MacInventoryEntry entry, IReadOnlyCollection<DiscoveredCiscoLink> links) =>
-        IsInfrastructurePort(entry.DeviceIpAddress, entry.InterfaceName, links);
-
-    private static bool IsInfrastructurePort(string deviceIp, string interfaceName,
-        IReadOnlyCollection<DiscoveredCiscoLink> links) =>
-        links.Any(link => link.SourceIpAddress.Equals(deviceIp, StringComparison.OrdinalIgnoreCase) &&
-                          InterfaceKey(link.SourceInterface) == InterfaceKey(interfaceName));
-
-    private static string InterfaceKey(string value) => value.Trim()
-        .Replace("TenGigabitEthernet", "Te", StringComparison.OrdinalIgnoreCase)
-        .Replace("GigabitEthernet", "Gi", StringComparison.OrdinalIgnoreCase)
-        .Replace("FastEthernet", "Fa", StringComparison.OrdinalIgnoreCase)
-        .Replace("Port-channel", "Po", StringComparison.OrdinalIgnoreCase)
-        .ToLowerInvariant();
+    private static string InterfaceKey(string value) => PortLocationPolicy.InterfaceKey(value);
 
     private static string PhysicalPortKey(string switchIp, string interfaceName) =>
         $"{switchIp.Trim().ToLowerInvariant()}|{InterfaceKey(interfaceName)}";
@@ -801,7 +803,7 @@ public sealed class NetworkScanService(
 
     private sealed record LivePortInventory(IReadOnlyCollection<MacInventoryEntry> Entries,
         IReadOnlySet<string> ActivePorts, IReadOnlyCollection<PortInventory> Ports,
-        int FailedDeviceCount);
+        IReadOnlySet<string> ReadDevices);
     private sealed record InterfaceStatus(string InterfaceName, string Description, string Status, string Vlan,
         string Duplex, string Speed, string MediaType, string PortDetails);
     private sealed record PortInventory(string DeviceName, string DeviceIpAddress, string InterfaceName,

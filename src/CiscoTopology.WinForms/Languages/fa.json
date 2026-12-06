@@ -29,6 +29,22 @@
     "Save after each switch succeeds": "ذخیره تنظیمات پس از موفقیت هر سوئیچ",
     "Rollback that switch on failure": "Rollback تغییرات همان سوئیچ در صورت خطا",
     "Continue to preview": "ادامه و پیش‌نمایش", "Per-switch confirmation": "تأیید جداگانه سوئیچ",
-    "Application is still running": "برنامه همچنان فعال است", "Use the tray menu to exit completely.": "برای خروج کامل از منوی Tray استفاده کنید."
+    "Application is still running": "برنامه همچنان فعال است", "Use the tray menu to exit completely.": "برای خروج کامل از منوی Tray استفاده کنید.",
+    "Verified": "تأییدشده",
+    "Last seen": "آخرین مشاهده",
+    "Ambiguous": "مبهم",
+    "Scan coverage is incomplete": "پوشش اسکن ناقص است",
+    "Insufficient port evidence": "شواهد پورت کافی نیست",
+    "Live observation on access port": "مشاهدهٔ زنده روی پورت دسترسی",
+    "Conflicting IP-to-MAC observations": "نگاشت IP به MAC متناقض است",
+    "Hostname resolves to multiple IPv4 addresses; search by IP.": "نام به چند IPv4 اشاره می‌کند؛ با IP جستجو کنید.",
+    "Multiple possible attachment ports": "چند پورت محتمل پیدا شد",
+    "Attachment needs verification": "اتصال نیاز به تأیید دارد",
+    "The port state is fresh; the device attachment has not been reverified.": "وضعیت پورت تازه است؛ اتصال دستگاه دوباره تأیید نشده است.",
+    "Port link state": "وضعیت لینک پورت",
+    "Link up": "لینک برقرار",
+    "Administratively down": "خاموش‌شده توسط مدیر",
+    "Err-disabled": "Err-disabled",
+    "Access VLAN: {0}": "VLAN دسترسی: {0}"
   }
 }
