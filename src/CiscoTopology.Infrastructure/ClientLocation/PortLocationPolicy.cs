@@ -61,10 +61,12 @@ internal static class PortLocationPolicy
         return matches.Count == 1 ? matches[0] : null;
     }
 
-    internal static bool IsPath(string switchIp, string port, string mode, IReadOnlyCollection<DiscoveredCiscoLink>? links)
+    internal static bool IsPath(string switchIp, string port, string mode, IReadOnlyCollection<DiscoveredCiscoLink>? links,
+        IReadOnlySet<string>? neighborPorts = null)
     {
         var key = InterfaceKey(port);
-        if (key.StartsWith("po", StringComparison.Ordinal) || mode.Contains("trunk", StringComparison.OrdinalIgnoreCase))
+        if (neighborPorts?.Contains(key) == true || key.StartsWith("po", StringComparison.Ordinal) ||
+            mode.Contains("trunk", StringComparison.OrdinalIgnoreCase))
             return true;
         return links?.Any(link =>
             (SameSwitch(link.SourceIpAddress) && (Matches(link.SourceInterface) || Matches(link.SourceAggregateInterface))) ||
@@ -85,13 +87,14 @@ internal static class PortLocationPolicy
     internal static bool IsAccess(string mode) => mode.Contains("access", StringComparison.OrdinalIgnoreCase) &&
         !mode.Contains("trunk", StringComparison.OrdinalIgnoreCase);
 
-    internal static string InterfaceKey(string value) => value.Trim()
+    internal static string InterfaceKey(string value) => Regex.Replace(value.Trim(), @"[ \t]+(?=\d)", "")
         .Replace("TwentyFiveGigE", "Twe", StringComparison.OrdinalIgnoreCase)
         .Replace("TwentyFiveGigabitEthernet", "Twe", StringComparison.OrdinalIgnoreCase)
         .Replace("FortyGigabitEthernet", "Fo", StringComparison.OrdinalIgnoreCase)
         .Replace("HundredGigabitEthernet", "Hu", StringComparison.OrdinalIgnoreCase)
         .Replace("TenGigabitEthernet", "Te", StringComparison.OrdinalIgnoreCase)
         .Replace("GigabitEthernet", "Gi", StringComparison.OrdinalIgnoreCase)
+        .Replace("Gig", "Gi", StringComparison.OrdinalIgnoreCase)
         .Replace("FastEthernet", "Fa", StringComparison.OrdinalIgnoreCase)
         .Replace("Port-channel", "Po", StringComparison.OrdinalIgnoreCase)
         .Replace("Ethernet", "Eth", StringComparison.OrdinalIgnoreCase)

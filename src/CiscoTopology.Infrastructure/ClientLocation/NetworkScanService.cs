@@ -70,6 +70,10 @@ public sealed class NetworkScanService(
             .ToLookup(x => MacKey(x.MacAddress), StringComparer.OrdinalIgnoreCase);
         if (complete && requestedDevices.Count > 0) macInventory.Replace(livePorts.Entries);
 
+        bool IsPath(MacInventoryEntry entry, string mode) =>
+            PortLocationPolicy.IsPath(entry.DeviceIpAddress, entry.InterfaceName, mode, command.Links,
+                livePorts.NeighborPorts.GetValueOrDefault(entry.DeviceIpAddress));
+
         PortDecision<MacInventoryEntry> Locate(string mac) => PortLocationPolicy.Decide(
             current[MacKey(mac)].Concat(previous[MacKey(mac)]), entry =>
             {
@@ -77,7 +81,7 @@ public sealed class NetworkScanService(
                 return new(entry.DeviceIpAddress, entry.InterfaceName, entry.Vlan, mode,
                     livePorts.ReadDevices.Contains(entry.DeviceIpAddress),
                     livePorts.ActivePorts.Contains(PhysicalPortKey(entry.DeviceIpAddress, entry.InterfaceName)),
-                    PortLocationPolicy.IsPath(entry.DeviceIpAddress, entry.InterfaceName, mode, command.Links));
+                    IsPath(entry, mode));
             }, complete);
 
         foreach (var binding in bindings.Where(x => networks.Any(network => network.Contains(x.Key))))
@@ -86,7 +90,7 @@ public sealed class NetworkScanService(
         var activeEndpointMacs = livePorts.Entries
             .Where(x => livePorts.ActivePorts.Contains(PhysicalPortKey(x.DeviceIpAddress, x.InterfaceName)) &&
                         PortLocationPolicy.IsAccess(InterfaceMode(x, command.Links)) &&
-                        !PortLocationPolicy.IsPath(x.DeviceIpAddress, x.InterfaceName, InterfaceMode(x, command.Links), command.Links))
+                        !IsPath(x, InterfaceMode(x, command.Links)))
             .Select(x => MacKey(x.MacAddress)).ToHashSet(StringComparer.OrdinalIgnoreCase);
         foreach (var binding in bindings.Where(x => x.Value.Any(row => activeEndpointMacs.Contains(MacKey(row.MacAddress)))))
             foundAddresses.TryAdd(binding.Key, 0);
@@ -187,6 +191,7 @@ public sealed class NetworkScanService(
         var entries = new List<MacInventoryEntry>();
         var activePorts = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var portInventory = new List<PortInventory>();
+        var neighborPorts = new Dictionary<string, IReadOnlySet<string>>(StringComparer.OrdinalIgnoreCase);
         var readDevices = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var index = 0;
         foreach (var deviceIp in command.DeviceIpAddresses.Distinct(StringComparer.OrdinalIgnoreCase))
@@ -229,6 +234,12 @@ public sealed class NetworkScanService(
                 if (!CiscoOutputParser.IsMacTableOutput(macOutput) || allPorts.Count == 0)
                     throw new InvalidOperationException("The switch did not return recognizable MAC and interface tables.");
                 var deviceEntries = CiscoOutputParser.ParseAllMacTable(macOutput);
+                if (deviceEntries.Count > 0)
+                    neighborPorts[deviceIp] = CiscoNeighborEvidence.Read(query =>
+                    {
+                        cancellationToken.ThrowIfCancellationRequested();
+                        return TryRun(session, query);
+                    });
                 entries.AddRange(deviceEntries.Select(x => new MacInventoryEntry(hostname, deviceIp, x.InterfaceName,
                     x.Vlan, CiscoOutputParser.FormatMac(x.MacAddress), DateTimeOffset.UtcNow,
                     allPorts.FirstOrDefault(port => InterfaceKey(port.InterfaceName) == InterfaceKey(x.InterfaceName))?.Description,
@@ -243,7 +254,7 @@ public sealed class NetworkScanService(
                 logger.LogWarning(ex, "Could not inspect live ports on {DeviceIp}", deviceIp);
             }
         }
-        return new(entries, activePorts, portInventory, readDevices);
+        return new(entries, activePorts, portInventory, readDevices, neighborPorts);
     }
 
     private static IReadOnlyCollection<InterfaceStatus> ParseInterfaceStatuses(string output)
@@ -807,7 +818,7 @@ public sealed class NetworkScanService(
 
     private sealed record LivePortInventory(IReadOnlyCollection<MacInventoryEntry> Entries,
         IReadOnlySet<string> ActivePorts, IReadOnlyCollection<PortInventory> Ports,
-        IReadOnlySet<string> ReadDevices);
+        IReadOnlySet<string> ReadDevices, IReadOnlyDictionary<string, IReadOnlySet<string>> NeighborPorts);
     private sealed record InterfaceStatus(string InterfaceName, string Description, string Status, string Vlan,
         string Duplex, string Speed, string MediaType, string PortDetails);
     private sealed record PortInventory(string DeviceName, string DeviceIpAddress, string InterfaceName,

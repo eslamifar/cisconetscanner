@@ -357,23 +357,23 @@ public sealed class CiscoClientLocator(
                 var hostname = CiscoOutputParser.ParseHostname(session.Run("show running-config | include ^hostname"), deviceIp);
                 var output = ReadMacTable(session, ciscoMac);
                 if (output is null) continue;
-                foreach (var entry in CiscoOutputParser.ParseMacTable(output, targetMac))
+                var entries = CiscoOutputParser.ParseMacTable(output, targetMac);
+                var neighbors = entries.Count == 0 ? null : CiscoNeighborEvidence.Read(query =>
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    return TryRun(session, query);
+                });
+                foreach (var entry in entries)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
                     var mode = CiscoOutputParser.ParseInterfaceMode(TryRun(session, $"show interfaces {entry.InterfaceName} switchport"));
-                    var path = PortLocationPolicy.IsPath(deviceIp, entry.InterfaceName, mode, command.KnownLinks);
+                    var path = PortLocationPolicy.IsPath(deviceIp, entry.InterfaceName, mode, command.KnownLinks, neighbors);
                     var status = TryRun(session, $"show interfaces {entry.InterfaceName}");
                     var connected = Regex.IsMatch(status, @"(?im)^\S+ is up, line protocol is up\b");
                     var location = new ClientLocationResult(hostname, deviceIp, entry.InterfaceName, entry.Vlan,
                         CiscoOutputParser.FormatMac(targetMac), targetIp, mode, false, 0, "", "");
-                    if (!path)
-                    {
-                        var cdp = TryRun(session, $"show cdp neighbors interface {entry.InterfaceName} detail");
-                        var lldp = TryRun(session, $"show lldp neighbors interface {entry.InterfaceName} detail");
-                        path = HasNetworkNeighbor(cdp) || HasNetworkNeighbor(lldp);
-                    }
                     location = path
-                        ? WithConfidence(location, -100, ["پورت زیرساختی CDP"])
+                        ? WithConfidence(location, -100, ["پورت زیرساختی"])
                         : EnrichWithEndpointEvidence(session, location, progress);
                     results.Add(new(location, true, connected, path));
                 }
@@ -493,10 +493,6 @@ public sealed class CiscoClientLocator(
         Regex.Matches(output, @"(?i)\b(?:GigabitEthernet|TenGigabitEthernet|FastEthernet|Port-channel|Ethernet|Gi|Te|Fa|Po|Eth)\S+")
             .Select(match => match.Value.TrimEnd(',', ':'))
             .Any(found => InterfaceKey(found).Equals(InterfaceKey(interfaceName), StringComparison.OrdinalIgnoreCase));
-
-    private static bool HasNetworkNeighbor(string output) => !IsInvalidCommand(output) &&
-        (Regex.IsMatch(output, @"(?im)\bCapabilities:\s*[^\r\n]*(?:\bSwitch\b|\bRouter\b|\bBridge\b)") ||
-         Regex.IsMatch(output, @"(?im)^Enabled Capabilities:\s*[BRS](?:[ ,]|$)"));
 
     private static string InterfaceKey(string value) => PortLocationPolicy.InterfaceKey(value);
 
