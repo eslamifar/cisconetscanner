@@ -23,7 +23,9 @@ Current stable version: **1.0.9**
 - Resolves EtherChannel members in topology links and supports manually repositioning devices for clearer maps.
 - Accepts a computer name, IPv4 address, or MAC address as the search target.
 - Resolves computer names through DNS and converts IP addresses to MAC addresses before searching switches.
-- Verifies cached results against live Cisco data and falls back to a complete search when required.
+- Resolves current IP-to-MAC observations before locating a client; cached data never confirms a current port.
+- Uses the same attachment decision in Search and Network Scan; conflicting or incomplete observations are not presented as confirmed.
+- Refreshes matching port rows in both views after a verified port change without starting another full scan.
 - Uses MAC tables, ARP, Device Tracking, DHCP Snooping, authentication sessions, CDP, and LLDP evidence.
 - Distinguishes likely endpoint ports from inter-switch paths and reports confidence and evidence.
 - Scans one or more IPv4 CIDR ranges and inspects connected switch ports for endpoints outside those ranges.

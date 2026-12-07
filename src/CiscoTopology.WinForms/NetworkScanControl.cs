@@ -10,6 +10,7 @@ public sealed class NetworkScanControl : UserControl
     private readonly INetworkScanService _scanService;
     private readonly IPortManagementService _portManagementService;
     private readonly ConnectionOptions _connection;
+    private readonly PortObservationState _portObservations;
     private readonly TextBox _cidrTextBox = new() { Text = "192.168.1.0/24", PlaceholderText = "برای مثال 192.168.0.0/22, 192.168.100.0/24", RightToLeft = RightToLeft.No, Dock = DockStyle.Fill };
     private readonly TextBox _domainTextBox = new() { Text = "domain.local", PlaceholderText = "domain.local (اختیاری)", RightToLeft = RightToLeft.No, Width = 150 };
     private readonly Button _scanButton = new() { Text = "اسکن و به‌روزرسانی Excel", AutoSize = true, Height = 32 };
@@ -98,12 +99,13 @@ public sealed class NetworkScanControl : UserControl
     private bool _restoringSettings;
     private bool _accessPortAuditActive;
 
-    public NetworkScanControl(INetworkScanService scanService, IPortManagementService portManagementService,
-        ConnectionOptions connection)
+    internal NetworkScanControl(INetworkScanService scanService, IPortManagementService portManagementService,
+        ConnectionOptions connection, PortObservationState portObservations)
     {
         _scanService = scanService;
         _portManagementService = portManagementService;
         _connection = connection;
+        _portObservations = portObservations;
         Dock = DockStyle.Fill;
         RightToLeft = RightToLeft.Yes;
         var settingsDirectory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "CiscoTopology");
@@ -144,6 +146,7 @@ public sealed class NetworkScanControl : UserControl
         _grid.CellDoubleClick += GridCellDoubleClick;
         _grid.SelectionChanged += (_, _) => _bulkRemediateButton.Enabled = !_isScanning && SelectedPortEntries().Count > 0;
         RestoreRules();
+        _portObservations.Changed += UpdatePortRows;
         _autoRefreshTimer.Start();
         LocalizationManager.LanguageChanged += LanguageChanged;
     }
@@ -347,7 +350,7 @@ public sealed class NetworkScanControl : UserControl
         ApplicationLog.Write("INFO", "NetworkScan", $"Network scan started. CIDR={cidr}; Automatic={isAutomatic}; " +
             $"AutoRefreshEnabled={_autoRefreshCheckBox.Checked}; Interval={GetRefreshInterval()}.");
         SetBusy(true);
-        _grid.Rows.Clear();
+        var portRevision = _portObservations.Revision;
         SaveCurrentSettings();
         var progress = new Progress<ClientLocationProgress>(x => _statusLabel.Text = LocalizationManager.T(x.Message));
         try
@@ -356,25 +359,22 @@ public sealed class NetworkScanControl : UserControl
                 cidr, string.IsNullOrWhiteSpace(_domainTextBox.Text) ? null : _domainTextBox.Text.Trim(),
                 _connection.SshPort, _connection.Credential, _connection.AccessibleIpAddresses, _connection.Links),
                 progress, _cancellation.Token);
-            var devicePortKeys = result.Entries.Where(x => !x.IsPortSummary && !string.IsNullOrWhiteSpace(x.SwitchIpAddress) &&
-                                                           !string.IsNullOrWhiteSpace(x.InterfaceName))
-                .Select(x => $"{x.SwitchIpAddress}|{InterfaceKey(x.InterfaceName!)}")
-                .ToHashSet(StringComparer.OrdinalIgnoreCase);
-            var visibleEntries = result.Entries.Where(x => !x.IsPortSummary ||
-                !devicePortKeys.Contains($"{x.SwitchIpAddress}|{InterfaceKey(x.InterfaceName ?? string.Empty)}")).ToList();
-            foreach (var item in visibleEntries)
+            if (IsDisposed) return;
+            var scanEntries = result.Entries.Select(entry =>
+            {
+                var observation = _portObservations.ChangedSince(entry.SwitchIpAddress, entry.InterfaceName, portRevision);
+                return observation is null ? entry : observation.Apply(entry);
+            }).ToList();
+            var visibleEntries = VisibleEntries(scanEntries);
+            _grid.Rows.Clear();
+            foreach (var item in scanEntries)
             {
                 var rowIndex = _grid.Rows.Add(item.DeviceName, item.IpAddress, item.MacAddress, item.Vlan,
                     TranslateValue(item.InterfaceMode ?? string.Empty),
                     item.InterfaceName, item.SwitchIpAddress, item.SwitchName,
                     TranslateValue(item.ConfidenceLevel), TranslateValue(item.Status), item.Description,
-                    item.PortDetails);
-                if (item.Status is "قطع" or "Disconnected")
-                {
-                    _grid.Rows[rowIndex].DefaultCellStyle.BackColor = Color.FromArgb(238, 238, 238);
-                    _grid.Rows[rowIndex].DefaultCellStyle.ForeColor = Color.DimGray;
-                }
-                _grid.Rows[rowIndex].Tag = item;
+                    LocalizeLinkDetails(item.PortDetails));
+                RenderPortRow(_grid.Rows[rowIndex], item);
             }
             UpdateInsights(visibleEntries);
             RefreshCiscoFilterOptions();
@@ -403,8 +403,11 @@ public sealed class NetworkScanControl : UserControl
         finally
         {
             _isScanning = false;
-            SetBusy(false);
-            ScheduleNextAutoRefresh();
+            if (!IsDisposed)
+            {
+                SetBusy(false);
+                ScheduleNextAutoRefresh();
+            }
         }
     }
 
@@ -436,6 +439,7 @@ public sealed class NetworkScanControl : UserControl
         _grid.CurrentCell = null;
         _grid.ClearSelection();
         var visibleCount = 0;
+        var verifiedPorts = VerifiedPortKeys(_grid.Rows.Cast<DataGridViewRow>().Select(x => x.Tag).OfType<NetworkScanEntry>());
         foreach (DataGridViewRow row in _grid.Rows)
         {
             var matchesText = filter.Length == 0 || row.Cells.Cast<DataGridViewCell>()
@@ -444,7 +448,8 @@ public sealed class NetworkScanControl : UserControl
             var matchesCisco = selectedCiscoIp is null || string.Equals(
                 row.Cells[6].FormattedValue?.ToString(), selectedCiscoIp, StringComparison.OrdinalIgnoreCase);
             var matchesScanQuery = !_accessPortAuditActive || MatchesScanConditions(row);
-            row.Visible = matchesText && matchesCisco && matchesScanQuery;
+            var showPortSummary = row.Tag is not NetworkScanEntry item || !IsSuppressedSummary(item, verifiedPorts);
+            row.Visible = showPortSummary && matchesText && matchesCisco && matchesScanQuery;
             if (row.Visible) visibleCount++;
         }
         _scanQueryStatusLabel.Text = _accessPortAuditActive
@@ -646,6 +651,11 @@ public sealed class NetworkScanControl : UserControl
         foreach (var change in changes.OrderByDescending(x => x.At))
             _changesGrid.Rows.Add(change.At.LocalDateTime.ToString("yyyy-MM-dd HH:mm:ss"),
                 change.Kind, change.Identity, change.Details);
+        RenderDashboard(entries, changes.Count);
+    }
+
+    private void RenderDashboard(IReadOnlyCollection<NetworkScanEntry> entries, int changeCount)
+    {
         var switches = entries.Select(x => x.SwitchIpAddress).Where(x => !string.IsNullOrWhiteSpace(x))
             .Distinct(StringComparer.OrdinalIgnoreCase).Count();
         var disconnected = entries.Count(x => x.Status is "Disconnected" or "قطع");
@@ -668,7 +678,7 @@ public sealed class NetworkScanControl : UserControl
         });
         AddCard(LocalizationManager.B("قطع‌شده", "Disconnected"), disconnected, Color.Firebrick, () =>
         { ClearScanFilters(); _filterTextBox.Text = LocalizationManager.B("قطع", "Disconnected"); _viewTabs.SelectedTab = _scanTab; });
-        AddCard(LocalizationManager.B("تغییرات اسکن", "Scan changes"), changes.Count, Color.MediumPurple,
+        AddCard(LocalizationManager.B("تغییرات اسکن", "Scan changes"), changeCount, Color.MediumPurple,
             () => _viewTabs.SelectedTab = _changesTab);
 
         void AddCard(string title, int value, Color color, Action click)
@@ -809,7 +819,7 @@ public sealed class NetworkScanControl : UserControl
                         var knownUplink = _connection.Links.Any(link => link.SourceIpAddress.Equals(entry.SwitchIpAddress,
                             StringComparison.OrdinalIgnoreCase) && InterfaceKey(link.SourceInterface) == InterfaceKey(entry.InterfaceName!));
                         var request = new PortManagementRequest(entry.SwitchIpAddress!, entry.SwitchName ?? entry.SwitchIpAddress!,
-                            entry.InterfaceName!, _connection.SshPort, _connection.Credential, knownUplink, entry.IpAddress, entry.MacAddress);
+                            entry.InterfaceName!, _connection.SshPort, _connection.Credential, knownUplink);
                         representative ??= request;
                         var snapshot = await _portManagementService.LoadAsync(request);
                         var risk = PortRiskAssessment.Evaluate(snapshot, knownUplink);
@@ -819,7 +829,7 @@ public sealed class NetworkScanControl : UserControl
                         {
                             var result = await _portManagementService.ApplyAsync(new(request, plan.Commands));
                             applied.Add((request, plan.RollbackCommands));
-                            UpdatePortRows(result.VerifiedSnapshot);
+                            _portObservations.Publish(result.VerifiedSnapshot);
                         }
                         succeeded++;
                     }
@@ -842,7 +852,11 @@ public sealed class NetworkScanControl : UserControl
                         {
                             try
                             {
-                                if (item.Rollback.Count > 0) await _portManagementService.ApplyAsync(new(item.Request, item.Rollback));
+                                if (item.Rollback.Count > 0)
+                                {
+                                    var result = await _portManagementService.ApplyAsync(new(item.Request, item.Rollback));
+                                    _portObservations.Publish(result.VerifiedSnapshot);
+                                }
                                 rolledBack++;
                             }
                             catch (Exception rollbackError)
@@ -940,7 +954,7 @@ public sealed class NetworkScanControl : UserControl
         _portEditHint.Text = LocalizationManager.B("برای مدیریت پورت روی ردیف دوبار کلیک کنید.",
             "Double-click a port row to manage it.");
         foreach (DataGridViewRow row in _grid.Rows)
-            row.Cells[4].Value = TranslateValue(row.Cells[4].Value?.ToString() ?? string.Empty);
+            if (row.Tag is NetworkScanEntry item) RenderPortRow(row, item);
         RefreshCiscoFilterOptions();
     }
 
@@ -960,53 +974,67 @@ public sealed class NetworkScanControl : UserControl
             InterfaceKey(link.SourceInterface) == InterfaceKey(entry.InterfaceName));
         var request = new PortManagementRequest(entry.SwitchIpAddress!, entry.SwitchName ?? entry.SwitchIpAddress!,
             entry.InterfaceName!, _connection.SshPort, _connection.Credential, knownUplink,
-            entry.IpAddress, entry.MacAddress);
+            IsVerifiedEndpoint(entry) ? entry.IpAddress : null, IsVerifiedEndpoint(entry) ? entry.MacAddress : null);
         using var dialog = new PortManagementForm(_portManagementService, request);
-        dialog.SnapshotChanged += snapshot => UpdatePortRows(snapshot);
+        dialog.SnapshotChanged += _portObservations.Publish;
         dialog.ShowDialog(this);
     }
 
-    private void UpdatePortRows(PortSnapshot snapshot)
+    private void UpdatePortRows(PortObservation observation)
     {
-        var description = Regex.Match(snapshot.RunningConfig, @"(?m)^\s*description\s+(.+)$") is { Success: true } match
-            ? match.Groups[1].Value.Trim()
-            : string.Empty;
-        var mode = snapshot.IsTrunk ? "Trunk" : snapshot.SupportsSwitchport ? "Access" : "Routed";
-        var switchportDetails = snapshot.Switchport.Replace("\r", string.Empty).Split('\n')
-            .Select(line => line.Trim())
-            .Where(line => new[]
-            {
-                "Operational Mode:", "Access Mode VLAN:", "Trunking Native Mode VLAN:",
-                "Trunking VLANs Enabled:", "Voice VLAN:"
-            }.Any(label => line.StartsWith(label, StringComparison.OrdinalIgnoreCase)));
-        var baseDetails = string.Join("; ", switchportDetails);
-        var portFastEnabled = snapshot.RunningConfig.Contains("spanning-tree portfast", StringComparison.OrdinalIgnoreCase) &&
-                              !snapshot.RunningConfig.Contains("no spanning-tree portfast", StringComparison.OrdinalIgnoreCase);
-
+        var changed = false;
         foreach (DataGridViewRow row in _grid.Rows)
         {
-            if (row.Tag is not NetworkScanEntry item ||
-                !string.Equals(item.SwitchIpAddress, snapshot.SwitchIpAddress, StringComparison.OrdinalIgnoreCase) ||
-                InterfaceKey(item.InterfaceName ?? string.Empty) != InterfaceKey(snapshot.InterfaceName)) continue;
-
-            var errdisableMarker = Regex.Match(item.PortDetails ?? string.Empty,
-                @"ErrDisableRecovery=(?:Enabled|Disabled)", RegexOptions.IgnoreCase).Value;
-            var details = string.Join("; ", new[]
-            {
-                baseDetails, $"PortFast={(portFastEnabled ? "Enabled" : "Disabled")}", errdisableMarker
-            }.Where(value => !string.IsNullOrWhiteSpace(value)));
-            var updated = item with
-            {
-                InterfaceMode = mode,
-                Description = description,
-                PortDetails = details
-            };
-            row.Cells[4].Value = TranslateValue(mode);
-            row.Cells[10].Value = description;
-            row.Cells[11].Value = details;
-            row.Tag = updated;
+            if (row.Tag is not NetworkScanEntry item || !observation.Matches(item.SwitchIpAddress, item.InterfaceName))
+                continue;
+            RenderPortRow(row, observation.Apply(item));
+            changed = true;
         }
+        if (!changed) return;
+        RenderDashboard(VisibleEntries(_grid.Rows.Cast<DataGridViewRow>().Select(x => x.Tag).OfType<NetworkScanEntry>()),
+            _changesGrid.Rows.Count);
         ApplyTableFilter();
+    }
+
+    private static bool IsVerifiedEndpoint(NetworkScanEntry entry) => !entry.IsPortSummary &&
+        entry.ConfidenceLevel == "تأییدشده" && !string.IsNullOrWhiteSpace(entry.SwitchIpAddress) &&
+        !string.IsNullOrWhiteSpace(entry.InterfaceName);
+
+    private static HashSet<(string Switch, string Port)> VerifiedPortKeys(IEnumerable<NetworkScanEntry> entries) =>
+        entries.Where(IsVerifiedEndpoint).Select(x => PortObservationState.Key(x.SwitchIpAddress, x.InterfaceName)).ToHashSet();
+
+    private static bool IsSuppressedSummary(NetworkScanEntry entry, HashSet<(string Switch, string Port)> verifiedPorts) =>
+        entry.IsPortSummary && verifiedPorts.Contains(PortObservationState.Key(entry.SwitchIpAddress, entry.InterfaceName));
+
+    private static List<NetworkScanEntry> VisibleEntries(IEnumerable<NetworkScanEntry> entries)
+    {
+        var list = entries.ToList();
+        var verifiedPorts = VerifiedPortKeys(list);
+        return list.Where(entry => !IsSuppressedSummary(entry, verifiedPorts)).ToList();
+    }
+
+    private static void RenderPortRow(DataGridViewRow row, NetworkScanEntry item)
+    {
+        row.Cells[3].Value = item.Vlan;
+        row.Cells[4].Value = TranslateValue(item.InterfaceMode ?? string.Empty);
+        row.Cells[8].Value = TranslateValue(item.ConfidenceLevel);
+        row.Cells[9].Value = TranslateValue(item.Status);
+        row.Cells[10].Value = item.Description;
+        row.Cells[11].Value = LocalizeLinkDetails(item.PortDetails);
+        row.DefaultCellStyle.BackColor = item.Status is "قطع" or "Disconnected"
+            ? Color.FromArgb(238, 238, 238) : Color.Empty;
+        row.DefaultCellStyle.ForeColor = item.Status is "قطع" or "Disconnected" ? Color.DimGray : Color.Empty;
+        row.Tag = item;
+    }
+
+    private static string? LocalizeLinkDetails(string? details)
+    {
+        const string prefix = "Link=";
+        if (details is null || !details.StartsWith(prefix, StringComparison.Ordinal)) return details;
+        var separator = details.IndexOf(';');
+        var label = separator < 0 ? details[prefix.Length..] : details[prefix.Length..separator];
+        return $"{LocalizationManager.T("وضعیت لینک پورت")}: {LocalizationManager.T(label)}" +
+            (separator < 0 ? string.Empty : details[separator..]);
     }
 
     private static string InterfaceKey(string value) => value.Trim()
@@ -1056,7 +1084,7 @@ public sealed class NetworkScanControl : UserControl
         "نامشخص" or "Unknown" => LocalizationManager.B("نامشخص", "Unknown"),
         "Trunk/مسیر" or "Trunk/Path" => LocalizationManager.B("Trunk/مسیر", "Trunk/Path"),
         "فعال روی پورت" or "Active on port" => LocalizationManager.B("فعال روی پورت", "Active on port"),
-        _ => value
+        _ => LocalizationManager.T(value)
     };
 
     protected override void Dispose(bool disposing)
@@ -1064,6 +1092,7 @@ public sealed class NetworkScanControl : UserControl
         if (disposing)
         {
             LocalizationManager.LanguageChanged -= LanguageChanged;
+            _portObservations.Changed -= UpdatePortRows;
             _autoRefreshTimer.Stop();
             _autoRefreshTimer.Dispose();
             _cancellation?.Cancel();

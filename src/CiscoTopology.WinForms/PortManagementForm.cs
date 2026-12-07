@@ -553,12 +553,17 @@ internal sealed class PortManagementForm : BrandedForm
                 LocalizationManager.B("پورت قطع و دوباره وصل می‌شود.", "The port will be shut down and enabled again."))) return;
         try
         {
-            await _service.ApplyAsync(new(_request, ["shutdown"]));
+            SetBusy(true, LocalizationManager.B("در حال اعمال و بررسی...", "Applying and verifying..."));
+            var disabled = await _service.ApplyAsync(new(_request, ["shutdown"]));
+            SnapshotChanged?.Invoke(disabled.VerifiedSnapshot);
             await Task.Delay(1500);
-            await _service.ApplyAsync(new(_request, ["no shutdown"]));
-            await LoadSnapshotAsync();
+            var restored = await _service.ApplyAsync(new(_request, ["no shutdown"]));
+            _snapshot = restored.VerifiedSnapshot;
+            Populate(_snapshot);
+            SnapshotChanged?.Invoke(_snapshot);
         }
         catch (Exception ex) { HandleError(ex); }
+        finally { SetBusy(false, string.Empty); }
     }
 
     private async Task SetAdministrativeStateAsync(bool enabled)
@@ -595,12 +600,17 @@ internal sealed class PortManagementForm : BrandedForm
                     "PoE power to the connected device will be interrupted."))) return;
         try
         {
-            await _service.ApplyAsync(new(_request, ["power inline never"]));
+            SetBusy(true, LocalizationManager.B("در حال اعمال و بررسی...", "Applying and verifying..."));
+            var disabled = await _service.ApplyAsync(new(_request, ["power inline never"]));
+            SnapshotChanged?.Invoke(disabled.VerifiedSnapshot);
             await Task.Delay(1500);
-            await _service.ApplyAsync(new(_request, ["power inline auto"]));
-            await LoadSnapshotAsync();
+            var restored = await _service.ApplyAsync(new(_request, ["power inline auto"]));
+            _snapshot = restored.VerifiedSnapshot;
+            Populate(_snapshot);
+            SnapshotChanged?.Invoke(_snapshot);
         }
         catch (Exception ex) { HandleError(ex); }
+        finally { SetBusy(false, string.Empty); }
     }
 
     private async Task ScanClientPortsAsync()
@@ -847,7 +857,11 @@ internal sealed class PortManagementForm : BrandedForm
             {
                 try
                 {
-                    if (pending.Count > 0) _service.ApplyAsync(new(_request, pending)).GetAwaiter().GetResult();
+                    if (pending.Count > 0)
+                    {
+                        var result = _service.ApplyAsync(new(_request, pending)).GetAwaiter().GetResult();
+                        SnapshotChanged?.Invoke(result.VerifiedSnapshot);
+                    }
                     if (pendingRecovery) _service.ConfigureErrdisableRecoveryAsync(_request, _autoRecovery.Checked).GetAwaiter().GetResult();
                     _runningConfigChanged = true;
                 }

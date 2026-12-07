@@ -6,7 +6,7 @@
     "Discover all Cisco devices using CDP (required)": "کشف همه تجهیزات Cisco با CDP (اجباری)", "Traverse devices using this username and password": "پیمایش تجهیزات با همین نام کاربری و رمز عبور",
     "Discover and verify login": "کشف و بررسی ورود", "Continue to name / IP / MAC search": "ادامه به جست‌وجوی نام / IP / MAC", "Rediscover devices": "بررسی مجدد تجهیزات",
     "Scan and update Excel": "اسکن و به‌روزرسانی Excel", "Cancel": "لغو", "Open file": "باز کردن فایل", "Save a copy": "ذخیره نسخه", "Domain:": "دامنه:", "Network CIDRs:": "CIDR شبکه‌ها:", "For example 192.168.0.0/22, 192.168.100.0/24": "برای مثال 192.168.0.0/22, 192.168.100.0/24", "Table filter:": "فیلتر جدول:", "Search the current table...": "جست‌وجو در جدول فعلی...", "Clear filter": "پاک‌کردن فیلتر", "Cisco:": "سیسکو:", "All Cisco devices": "همه سیسکوها", "Network": "شبکه", "Scan": "جستجو", "Show results": "نمایش نتایج", "Access ports where PortFast or ErrDisable Recovery is not enabled": "پورت‌های Access که PortFast یا ErrDisable Recovery آن‌ها فعال نیست", "{0} row(s) found": "{0} ردیف پیدا شد", "Run Write Memory on all Cisco devices?": "Write Memory روی همه سیسکوها اجرا شود؟", "Run Write Memory on the selected Cisco device?": "Write Memory روی سیسکوی انتخاب‌شده اجرا شود؟", "Running Write Memory on {0} ({1}); {2} of {3}...": "در حال اجرای Write Memory روی {0} ({1})؛ {2} از {3}...", "Write Memory succeeded on {0} Cisco device(s).": "Write Memory با موفقیت روی {0} سیسکو اجرا شد.", "Write Memory succeeded on {0} and failed on {1} Cisco device(s).": "Write Memory روی {0} سیسکو موفق و روی {1} سیسکو ناموفق بود.", "Close": "بستن", "Waiting": "در انتظار", "Running": "در حال اجرا", "Saved": "ذخیره شد", "Failed": "ناموفق", "Auto refresh": "بروزرسانی خودکار", "Every": "هر", "Minutes": "دقیقه", "Hours": "ساعت", "Days": "روز",
-    "Device name": "نام دستگاه", "Device IP": "IP دستگاه", "Login status": "وضعیت ورود", "Details": "توضیحات", "Description": "شرح پورت", "Port description": "توضیحات پورت", "Port details": "جزئیات پورت", "Port": "پورت", "Port type": "نوع پورت", "Cisco IP": "IP سیسکو", "Client IP": "IP کلاینت", "Cisco": "سیسکو", "Confidence": "اطمینان", "Confidence level": "سطح اطمینان", "Status": "وضعیت", "Detection": "تشخیص", "Evidence": "شواهد", "Disconnected": "قطع", "Active 802.1X/MAB session": "جلسه فعال 802.1X/MAB", "Device Tracking on this port": "Device Tracking روی همین پورت", "Device Tracking: REACHABLE": "ردیابی دستگاه: در دسترس", "DHCP Snooping Binding": "نگاشت DHCP Snooping", "CDP/LLDP neighbor on the port": "همسایه CDP/LLDP روی پورت", "CDP infrastructure port": "پورت زیرساختی CDP", "MAC on an access port with no network neighbor": "MAC روی پورت Access بدون همسایه شبکه", "Seen only in the MAC table": "فقط مشاهده در جدول MAC", "Very high": "بسیار بالا", "Cisco errdisable recovery (10 seconds)": "Cisco errdisable recovery با فاصله ۱۰ ثانیه", "Are you sure?": "آیا مطمئن هستید؟", "Confirm operation": "تأیید عملیات",
+    "Device name": "نام دستگاه", "Device IP": "IP دستگاه", "Login status": "وضعیت ورود", "Details": "توضیحات", "Description": "شرح پورت", "Port description": "توضیحات پورت", "Port details": "جزئیات پورت", "Port": "پورت", "Port type": "نوع پورت", "Cisco IP": "IP سیسکو", "Client IP": "IP کلاینت", "Cisco": "سیسکو", "Confidence": "اطمینان", "Confidence level": "سطح اطمینان", "Status": "وضعیت", "Detection": "تشخیص", "Evidence": "شواهد", "Disconnected": "قطع", "Active 802.1X/MAB session": "جلسه فعال 802.1X/MAB", "Device Tracking on this port": "Device Tracking روی همین پورت", "Device Tracking: REACHABLE": "ردیابی دستگاه: در دسترس", "DHCP Snooping Binding": "نگاشت DHCP Snooping", "CDP/LLDP neighbor on the port": "همسایه CDP/LLDP روی پورت", "Infrastructure port": "پورت زیرساختی", "MAC on an access port with no network neighbor": "MAC روی پورت Access بدون همسایه شبکه", "Seen only in the MAC table": "فقط مشاهده در جدول MAC", "Very high": "بسیار بالا", "Cisco errdisable recovery (10 seconds)": "Cisco errdisable recovery با فاصله ۱۰ ثانیه", "Are you sure?": "آیا مطمئن هستید؟", "Confirm operation": "تأیید عملیات",
     "Cisco errdisable recovery ({0} seconds)": "Cisco errdisable recovery ({0} ثانیه)",
     "Ports": "پورت‌ها", "The connected device IP is unknown.": "IP دستگاه متصل مشخص نیست.", "Manufacturer: Unknown": "سازنده: نامشخص", "Scan all ports": "اسکن همه پورت‌ها", "Service": "سرویس", "Purpose": "کاربرد", "Manufacturer: ": "سازنده: ", "Port scan was cancelled.": "اسکن پورت لغو شد.", "IP: {0} — {1} open TCP port(s)": "IP: {0} — {1} پورت TCP باز",
     "Search": "جست‌وجو", "Back": "بازگشت", "Copy diagnostic report": "کپی گزارش تشخیصی", "Search details": "جزئیات مراحل جست‌وجو", "Verify credentials": "بررسی اطلاعات",
@@ -29,6 +29,22 @@
     "Save after each switch succeeds": "ذخیره تنظیمات پس از موفقیت هر سوئیچ",
     "Rollback that switch on failure": "Rollback تغییرات همان سوئیچ در صورت خطا",
     "Continue to preview": "ادامه و پیش‌نمایش", "Per-switch confirmation": "تأیید جداگانه سوئیچ",
-    "Application is still running": "برنامه همچنان فعال است", "Use the tray menu to exit completely.": "برای خروج کامل از منوی Tray استفاده کنید."
+    "Application is still running": "برنامه همچنان فعال است", "Use the tray menu to exit completely.": "برای خروج کامل از منوی Tray استفاده کنید.",
+    "Verified": "تأییدشده",
+    "Last seen": "آخرین مشاهده",
+    "Ambiguous": "مبهم",
+    "Scan coverage is incomplete": "پوشش اسکن ناقص است",
+    "Insufficient port evidence": "شواهد پورت کافی نیست",
+    "Live observation on access port": "مشاهدهٔ زنده روی پورت دسترسی",
+    "Conflicting IP-to-MAC observations": "نگاشت IP به MAC متناقض است",
+    "Hostname resolves to multiple IPv4 addresses; search by IP.": "نام به چند IPv4 اشاره می‌کند؛ با IP جستجو کنید.",
+    "Multiple possible attachment ports": "چند پورت محتمل پیدا شد",
+    "Attachment needs verification": "اتصال نیاز به تأیید دارد",
+    "The port state is fresh; the device attachment has not been reverified.": "وضعیت پورت تازه است؛ اتصال دستگاه دوباره تأیید نشده است.",
+    "Port link state": "وضعیت لینک پورت",
+    "Link up": "لینک برقرار",
+    "Administratively down": "خاموش‌شده توسط مدیر",
+    "Err-disabled": "Err-disabled",
+    "Access VLAN: {0}": "VLAN دسترسی: {0}"
   }
 }

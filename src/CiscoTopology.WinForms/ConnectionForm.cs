@@ -691,9 +691,10 @@ public sealed class ConnectionForm : BrandedForm
         if (!_mainTabs.TabPages.Contains(_networkScanTab)) _mainTabs.TabPages.Add(_networkScanTab);
         _mainTabs.TabPages.Add(_aboutTab);
 
+        var portObservations = new PortObservationState();
         _searchView?.Dispose();
         _searchTab.Controls.Clear();
-        _searchView = new ClientSearchForm(_clientLocator, _portManagementService, _validatedConnection)
+        _searchView = new ClientSearchForm(_clientLocator, _portManagementService, _validatedConnection, portObservations)
         {
             TopLevel = false,
             FormBorderStyle = FormBorderStyle.None,
@@ -705,7 +706,7 @@ public sealed class ConnectionForm : BrandedForm
         _networkScanView?.Dispose();
         _networkScanTab.Controls.Clear();
         _networkScanView = new NetworkScanControl(_networkScanService, _portManagementService,
-            _validatedConnection);
+            _validatedConnection, portObservations);
         _networkScanTab.Controls.Add(_networkScanView);
         LocalizationManager.Apply(this);
         _ = _networkScanView.StartSavedScanAsync();

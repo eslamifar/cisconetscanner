@@ -1,4 +1,4 @@
-using CiscoTopology.Application;
+﻿using CiscoTopology.Application;
 using Microsoft.Extensions.Logging;
 using System.Net;
 using System.Text.RegularExpressions;
@@ -43,98 +43,46 @@ public sealed class CiscoClientLocator(
         Report(progress, "شروع تحلیل ورودی", 0, devices.Count,
             $"Input='{target}'; ParsedIp='{targetIp ?? "-"}'; ParsedMac='{targetMac ?? "-"}'; Devices={devices.Count}; Links={command.KnownLinks?.Count ?? 0}");
 
-        var usedCachedResolution = false;
-        if (targetMac is null)
-        {
-            var cachedResolution = locationCache.Get(target);
-            if (cachedResolution is not null &&
-                CiscoOutputParser.TryNormalizeTarget(cachedResolution.MacAddress, out _, out var resolvedCachedMac) &&
-                resolvedCachedMac is not null)
-            {
-                targetMac = resolvedCachedMac;
-                targetIp ??= cachedResolution.IpAddress;
-                usedCachedResolution = true;
-                Report(progress, $"نگاشت قبلی ورودی به MAC از cache خوانده شد: {cachedResolution.MacAddress}", 0, devices.Count,
-                    $"QUERY_TO_MAC_CACHE_HIT query='{target}'; ip={targetIp}; mac={cachedResolution.MacAddress}; verifiedAt={cachedResolution.VerifiedAt:O}");
-            }
-        }
-
         if (targetMac is null && targetIp is null)
-        {
             targetIp = ResolveHostName(target);
-            Report(progress, $"نام {target} به IP {targetIp} تبدیل شد.", 0, devices.Count,
-                $"DNS success; Host='{target}'; IPv4='{targetIp}'");
-        }
 
+        // A cached switch/port can prioritize reads, but never establishes the current identity of an IP/name.
+        CiscoIpMacResolution? identity = null;
         if (targetMac is null && targetIp is not null)
         {
-            targetMac = LocalNetworkMacResolver.Resolve(targetIp);
-            if (targetMac is not null)
-                Report(progress, $"IP {targetIp} بدون نیاز به Cisco به MAC {CiscoOutputParser.FormatMac(targetMac)} تبدیل شد.", 0, devices.Count,
-                    $"Local resolver success; IP={targetIp}; MAC={CiscoOutputParser.FormatMac(targetMac)}");
-            else
+            var localMac = LocalNetworkMacResolver.Resolve(targetIp);
+            identity = ResolveMac(devices, targetIp, localMac, command, progress, cancellationToken);
+            targetMac = identity.MacAddress;
+            if (identity.Conflicting)
             {
-                Report(progress, "Resolver محلی نتیجه‌ای نداشت؛ شروع بررسی Cisco", 0, devices.Count,
-                    $"Local resolver miss; IP={targetIp}");
-                targetMac = ResolveMac(devices, targetIp, command, progress, cancellationToken);
+                Report(progress, PortLocationPolicy.ConflictingBindings, devices.Count, devices.Count);
+                return [];
             }
         }
         if (targetMac is null)
         {
             Report(progress, $"برای IP {targetIp} هیچ MAC در جدول‌های ARP پیدا نشد.", devices.Count, devices.Count,
-                $"FINAL_FAILURE stage=IP_TO_MAC; IP={targetIp}; ForcePasses=3; Devices={string.Join(',', devices)}");
+                $"FINAL_FAILURE stage=IP_TO_MAC; IP={targetIp}; Devices={string.Join(',', devices)}");
             return [];
         }
 
         Report(progress, $"MAC مبنا: {CiscoOutputParser.FormatMac(targetMac)}؛ شروع جست‌وجو در جدول‌های MAC", 0, devices.Count);
-
         var inventoryMatches = macInventory.Find(targetMac);
-        var availableInventoryMatches = inventoryMatches
-            .Where(entry => devices.Contains(entry.DeviceIpAddress, StringComparer.OrdinalIgnoreCase))
-            .OrderByDescending(entry => InventoryCandidateScore(entry, command.KnownLinks))
-            .ToList();
-        var inventoryDevices = availableInventoryMatches.Select(x => x.DeviceIpAddress)
-            .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
-        Report(progress, $"پایگاه MAC بررسی شد؛ {inventoryMatches.Count} رکورد پیدا شد.", 0, devices.Count,
-            $"MAC_INVENTORY_LOOKUP mac={CiscoOutputParser.FormatMac(targetMac)}; records={inventoryMatches.Count}; devices={string.Join(',', inventoryDevices)}");
-        if (inventoryDevices.Count > 0)
-        {
-            var verifiedInventoryLocations = FinalizeLocations(
-                VerifyInventoryCandidate(availableInventoryMatches, targetIp, targetMac, command, progress, cancellationToken),
-                inventoryDevices.Count, progress);
-            if (verifiedInventoryLocations.Count > 0)
-            {
-                Report(progress, "نتیجه‌ی پایگاه MAC روی Cisco تأیید شد.", verifiedInventoryLocations.Count, devices.Count,
-                    $"MAC_INVENTORY_VERIFIED locations={verifiedInventoryLocations.Count}");
-                locationCache.Save(new(target, targetIp, CiscoOutputParser.FormatMac(targetMac), verifiedInventoryLocations, DateTimeOffset.UtcNow));
-                return verifiedInventoryLocations;
-            }
-            Report(progress, "رکورد پایگاه MAC معتبر نبود؛ جست‌وجوی کامل آغاز می‌شود.", 0, devices.Count,
-                "MAC_INVENTORY_VERIFICATION_FAILED; fallback=FULL_SEARCH");
-        }
+        var knownPorts = inventoryMatches.ToLookup(x => x.DeviceIpAddress, StringComparer.OrdinalIgnoreCase);
+        var orderedDevices = devices.OrderByDescending(x => knownPorts[x].Any(entry =>
+            !PortLocationPolicy.IsPath(entry.DeviceIpAddress, entry.InterfaceName, "", command.KnownLinks))).ToList();
+        var observations = FindMac(orderedDevices, targetIp, targetMac, command, progress, cancellationToken, out var readDevices);
+        observations.AddRange(inventoryMatches
+            .Where(x => devices.Contains(x.DeviceIpAddress, StringComparer.OrdinalIgnoreCase) && !readDevices.Contains(x.DeviceIpAddress))
+            .OrderByDescending(x => x.CapturedAt)
+            .Select(x => new SearchObservation(new(x.DeviceName, x.DeviceIpAddress, x.InterfaceName, x.Vlan,
+                    x.MacAddress, targetIp, PortLocationPolicy.InventoryMode(x.PortDetails), false, 0,
+                    PortLocationPolicy.Label(PortLocationState.LastSeen), PortLocationPolicy.Label(PortLocationState.LastSeen)),
+                false, false, PortLocationPolicy.IsPath(x.DeviceIpAddress, x.InterfaceName, "", command.KnownLinks))));
 
-        if (usedCachedResolution)
-        {
-            Report(progress, "نگاشت قبلی نام/IP به MAC تأیید نشد؛ MAC دوباره محاسبه می‌شود.", 0, devices.Count,
-                $"QUERY_TO_MAC_CACHE_INVALID query='{target}'; fallback=RESOLVE_AGAIN");
-            targetMac = null;
-            if (targetIp is null) targetIp = ResolveHostName(target);
-            targetMac = targetIp is null ? null : LocalNetworkMacResolver.Resolve(targetIp);
-            if (targetMac is null && targetIp is not null)
-                targetMac = ResolveMac(devices, targetIp, command, progress, cancellationToken);
-            if (targetMac is null) return [];
-            Report(progress, $"MAC جدید پس از fallback: {CiscoOutputParser.FormatMac(targetMac)}", 0, devices.Count);
-        }
-
-        var locations = FinalizeLocations(
-            FindMac(devices, targetIp, targetMac, command, progress, cancellationToken).ToList(),
-            devices.Count, progress);
-        if (locations.Count > 0)
-        {
+        var locations = FinalizeLocations(observations, readDevices.Count == devices.Count, devices.Count, progress, identity);
+        if (locations.Any(x => x.IsLikelyAttachment))
             locationCache.Save(new(target, targetIp, CiscoOutputParser.FormatMac(targetMac), locations, DateTimeOffset.UtcNow));
-            Report(progress, "نتیجه‌ی جدید در cache ذخیره شد.", locations.Count, devices.Count,
-                $"CACHE_SAVED query='{target}'; ip={targetIp}; mac={CiscoOutputParser.FormatMac(targetMac)}; locations={locations.Count}");
-        }
         return locations;
     }
 
@@ -196,33 +144,33 @@ public sealed class CiscoClientLocator(
         return new(checkedDevices - failedDevices, entries.Count, failedDevices);
     }
 
+    private sealed record SearchObservation(ClientLocationResult Location, bool Live, bool Connected, bool IsPath);
+
     private static IReadOnlyCollection<ClientLocationResult> FinalizeLocations(
-        List<ClientLocationResult> locations,
-        int deviceCount,
-        IProgress<ClientLocationProgress>? progress)
+        List<SearchObservation> observations, bool complete, int deviceCount, IProgress<ClientLocationProgress>? progress,
+        CiscoIpMacResolution? identity)
     {
-        var bestLocation = locations.OrderByDescending(x => x.AttachmentConfidence).FirstOrDefault();
-        if (bestLocation is not null && bestLocation.AttachmentConfidence >= 80)
+        var decision = PortLocationPolicy.Decide(observations, x => new(x.Location.DeviceIpAddress,
+            x.Location.InterfaceName, x.Location.Vlan, x.Location.InterfaceMode, x.Live, x.Connected, x.IsPath), complete);
+        if (decision is { State: PortLocationState.Verified, Candidate.Location: var candidate } &&
+            identity?.Corroborates(candidate.DeviceIpAddress, candidate.InterfaceName, candidate.Vlan) == false)
+            decision = new(PortLocationState.Unknown, null, PortLocationPolicy.Insufficient);
+        var locations = observations.Select(x =>
         {
-            locations = locations.Select(location => location with
-            {
-                IsLikelyAttachment = SameLocation(location, bestLocation)
-            }).ToList();
-        }
-        else
-        {
-            locations = locations.Select(location => location with { IsLikelyAttachment = false }).ToList();
-        }
-
+            var verified = decision.State == PortLocationState.Verified && ReferenceEquals(x, decision.Candidate);
+            var state = verified ? PortLocationState.Verified :
+                x.IsPath ? PortLocationState.Unknown :
+                decision.State == PortLocationState.Ambiguous ? PortLocationState.Ambiguous :
+                !x.Live ? PortLocationState.LastSeen : PortLocationState.Unknown;
+            var evidence = decision.State == PortLocationState.Ambiguous && !x.IsPath
+                ? $"{decision.Reason}؛ {x.Location.Evidence}" : x.Location.Evidence;
+            return x.Location with { IsLikelyAttachment = verified, ConfidenceLevel = PortLocationPolicy.Label(state), Evidence = evidence };
+        }).ToList();
         foreach (var location in locations)
-        {
             Report(progress, $"ارزیابی {location.DeviceName} / {location.InterfaceName}", locations.Count, deviceCount,
-                $"CANDIDATE device={location.DeviceName}({location.DeviceIpAddress}); port={location.InterfaceName}; mode={location.InterfaceMode}; vlan={location.Vlan}; score={location.AttachmentConfidence}; selected={location.IsLikelyAttachment}");
-        }
-
+                $"CANDIDATE device={location.DeviceName}({location.DeviceIpAddress}); port={location.InterfaceName}; mode={location.InterfaceMode}; vlan={location.Vlan}; state={location.ConfidenceLevel}; selected={location.IsLikelyAttachment}");
         return locations.OrderByDescending(x => x.IsLikelyAttachment)
-            .ThenByDescending(x => x.AttachmentConfidence)
-            .ThenBy(x => x.DeviceName).ToList();
+            .ThenByDescending(x => x.AttachmentConfidence).ThenBy(x => x.DeviceName).ToList();
     }
 
     private NetworkDiscoveryResult Discover(
@@ -355,185 +303,100 @@ public sealed class CiscoClientLocator(
         return devices;
     }
 
-    private string? ResolveMac(
-        IReadOnlyCollection<string> devices,
-        string targetIp,
-        LocateClientCommand command,
-        IProgress<ClientLocationProgress>? progress,
-        CancellationToken cancellationToken)
+    private CiscoIpMacResolution ResolveMac(
+        IReadOnlyCollection<string> devices, string targetIp, string? localMac, LocateClientCommand command,
+        IProgress<ClientLocationProgress>? progress, CancellationToken cancellationToken)
     {
-        const int forcePasses = 3;
-        for (var pass = 1; pass <= forcePasses; pass++)
+        var identity = CiscoIpMacEvidence.Resolve([], localMac);
+        for (var pass = 1; pass <= 2; pass++)
         {
+            var observations = new List<CiscoIpMacObservation>();
             var checkedCount = 0;
-            Report(progress, $"مرحله Force ARP، دور {pass} از {forcePasses}", 0, devices.Count,
-                $"ARP pass {pass}/{forcePasses} started");
             foreach (var deviceIp in devices)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                Report(progress, $"در حال یافتن MAC مربوط به {targetIp} روی {deviceIp} — دور {pass}", ++checkedCount, devices.Count);
+                Report(progress, $"در حال یافتن MAC مربوط به {targetIp} روی {deviceIp}", ++checkedCount, devices.Count);
                 try
                 {
                     using var session = OpenSession(deviceIp, command);
-                    TryRun(session, $"ping {targetIp} repeat 5 timeout 1");
-                    WaitForNetworkRefresh(cancellationToken, 500);
-                    var arpCommands = new[]
-                    {
-                        $"show ip arp {targetIp}",
-                        $"show ip arp | include {targetIp}",
-                        $"show ip arp | i {targetIp}",
-                        $"show ip arp vrf all | include {targetIp}",
-                        $"show arp | include {targetIp}",
-                        "show ip arp",
-                        $"show device-tracking database | include {targetIp}",
-                        $"show ip device tracking all | include {targetIp}",
-                        $"show ip dhcp snooping binding | include {targetIp}",
-                        $"show ip source binding | include {targetIp}"
-                    };
-                    foreach (var arpCommand in arpCommands)
+                    // Probe only on a retry when existing live queries yielded no mapping anywhere.
+                    if (pass > 1) TryRun(session, $"ping {targetIp} repeat 2 timeout 1");
+                    observations.AddRange(CiscoIpMacEvidence.Read(deviceIp, targetIp, query =>
                     {
                         cancellationToken.ThrowIfCancellationRequested();
-                        var output = TryRun(session, arpCommand);
-                        var mac = CiscoOutputParser.ParseArpMac(output, targetIp);
-                        Report(progress, $"بررسی {ShortCommand(arpCommand)} روی {deviceIp}", checkedCount, devices.Count,
-                            CommandDiagnostic(deviceIp, arpCommand, output, mac is not null ? "MAC_MATCH" : "NO_MATCH", targetIp));
-                        if (mac is null) continue;
-                        Report(progress, $"IP {targetIp} روی {deviceIp} به MAC {CiscoOutputParser.FormatMac(mac)} تبدیل شد.", checkedCount, devices.Count);
-                        return mac;
-                    }
-                    Report(progress, $"روی {deviceIp} رکورد ARP/Tracking برای {targetIp} وجود ندارد — دور {pass}.", checkedCount, devices.Count);
+                        return TryRun(session, query);
+                    }));
                 }
-                catch (Exception ex)
+                catch (Exception ex) when (ex is not OperationCanceledException)
                 {
-                    logger.LogWarning(ex, "Could not read ARP table from {DeviceIp}", deviceIp);
-                    Report(progress, $"خواندن ARP از {deviceIp} ناموفق بود: {FriendlyMessage(ex)}", checkedCount, devices.Count);
+                    logger.LogWarning(ex, "Could not read IP/MAC evidence from {DeviceIp}", deviceIp);
                 }
             }
-            if (pass < forcePasses) WaitForNetworkRefresh(cancellationToken, 1200);
+
+            identity = CiscoIpMacEvidence.Resolve(observations, localMac);
+            if (identity.MacAddress is not null || identity.Conflicting) break;
         }
-        return null;
+        return identity;
     }
 
-    private List<ClientLocationResult> VerifyInventoryCandidate(
-        IReadOnlyCollection<MacInventoryEntry> inventoryMatches,
-        string? targetIp,
-        string targetMac,
-        LocateClientCommand command,
-        IProgress<ClientLocationProgress>? progress,
-        CancellationToken cancellationToken)
+    private List<SearchObservation> FindMac(
+        IReadOnlyCollection<string> devices, string? targetIp, string targetMac, LocateClientCommand command,
+        IProgress<ClientLocationProgress>? progress, CancellationToken cancellationToken, out HashSet<string> readDevices)
     {
-        if (inventoryMatches.Count == 0) return [];
-        var bestScore = inventoryMatches.Max(entry => InventoryCandidateScore(entry, command.KnownLinks));
-        var candidates = inventoryMatches
-            .Where(entry => InventoryCandidateScore(entry, command.KnownLinks) == bestScore)
-            .GroupBy(entry => entry.DeviceIpAddress, StringComparer.OrdinalIgnoreCase)
-            .Select(group => group.First())
-            .Take(2).ToList();
-        var results = new List<ClientLocationResult>();
-        foreach (var candidate in candidates)
+        readDevices = new(StringComparer.OrdinalIgnoreCase);
+        var results = new List<SearchObservation>();
+        var ciscoMac = CiscoOutputParser.ToCiscoMac(targetMac);
+        var checkedCount = 0;
+        foreach (var deviceIp in devices)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            Report(progress, $"تأیید سریع رکورد پایگاه روی {candidate.DeviceIpAddress}", 0, candidates.Count,
-                $"MAC_INVENTORY_FAST_VERIFY device={candidate.DeviceIpAddress}; cachedPort={candidate.InterfaceName}; cachedVlan={candidate.Vlan}; score={bestScore}");
+            Report(progress, $"در حال جست‌وجوی MAC روی {deviceIp}", ++checkedCount, devices.Count);
             try
             {
-                using var session = OpenSession(candidate.DeviceIpAddress, command);
-                var ciscoMac = CiscoOutputParser.ToCiscoMac(targetMac);
-                var output = TryRun(session, $"show mac address-table address {ciscoMac}");
+                using var session = OpenSession(deviceIp, command);
+                var hostname = CiscoOutputParser.ParseHostname(session.Run("show running-config | include ^hostname"), deviceIp);
+                var output = ReadMacTable(session, ciscoMac);
+                if (output is null) continue;
                 var entries = CiscoOutputParser.ParseMacTable(output, targetMac);
-                if (entries.Count == 0 && IsInvalidCommand(output))
+                var neighbors = entries.Count == 0 ? null : CiscoNeighborEvidence.Read(query =>
                 {
-                    output = TryRun(session, $"show mac-address-table address {ciscoMac}");
-                    entries = CiscoOutputParser.ParseMacTable(output, targetMac);
-                }
+                    cancellationToken.ThrowIfCancellationRequested();
+                    return TryRun(session, query);
+                });
                 foreach (var entry in entries)
                 {
-                    var mode = CiscoOutputParser.ParseInterfaceMode(
-                        TryRun(session, $"show interfaces {entry.InterfaceName} switchport"));
-                    var notInfrastructure = !IsDiscoveredInfrastructurePort(
-                        command.KnownLinks, candidate.DeviceIpAddress, entry.InterfaceName);
-                    var location = new ClientLocationResult(candidate.DeviceName, candidate.DeviceIpAddress,
-                        entry.InterfaceName, entry.Vlan, CiscoOutputParser.FormatMac(targetMac), targetIp,
-                        mode, notInfrastructure, 0, "", "");
-                    results.Add(EnrichWithEndpointEvidence(session, location, progress));
+                    cancellationToken.ThrowIfCancellationRequested();
+                    var mode = CiscoOutputParser.ParseInterfaceMode(TryRun(session, $"show interfaces {entry.InterfaceName} switchport"));
+                    var path = PortLocationPolicy.IsPath(deviceIp, entry.InterfaceName, mode, command.KnownLinks, neighbors);
+                    var status = TryRun(session, $"show interfaces {entry.InterfaceName}");
+                    var connected = Regex.IsMatch(status, @"(?im)^\S+ is up, line protocol is up\b");
+                    var location = new ClientLocationResult(hostname, deviceIp, entry.InterfaceName, entry.Vlan,
+                        CiscoOutputParser.FormatMac(targetMac), targetIp, mode, false, 0, "", "");
+                    location = path
+                        ? WithConfidence(location, -100, ["پورت زیرساختی"])
+                        : EnrichWithEndpointEvidence(session, location, progress);
+                    results.Add(new(location, true, connected, path));
                 }
+                readDevices.Add(deviceIp);
             }
-            catch (Exception ex)
+            catch (Exception ex) when (ex is not OperationCanceledException)
             {
-                logger.LogWarning(ex, "Fast inventory verification failed on {DeviceIp}", candidate.DeviceIpAddress);
-                Report(progress, $"تأیید سریع روی {candidate.DeviceIpAddress} ناموفق بود.", 0, candidates.Count,
-                    $"MAC_INVENTORY_FAST_VERIFY_FAILED device={candidate.DeviceIpAddress}; reason={FriendlyMessage(ex)}");
+                logger.LogWarning(ex, "Could not search MAC table on {DeviceIp}", deviceIp);
+                Report(progress, $"خواندن جدول MAC از {deviceIp} ناموفق بود: {FriendlyMessage(ex)}", checkedCount, devices.Count);
             }
         }
-        return results.DistinctBy(x => $"{x.DeviceIpAddress}|{x.InterfaceName}|{x.MacAddress}").ToList();
+        return results;
     }
 
-    private static int InventoryCandidateScore(
-        MacInventoryEntry entry,
-        IReadOnlyCollection<DiscoveredCiscoLink>? links)
+    private static string? ReadMacTable(CiscoCommandSession session, string ciscoMac)
     {
-        var score = IsDiscoveredInfrastructurePort(links, entry.DeviceIpAddress, entry.InterfaceName) ? -100 : 60;
-        var interfaceKey = InterfaceKey(entry.InterfaceName);
-        if (interfaceKey.StartsWith("po", StringComparison.OrdinalIgnoreCase) ||
-            entry.InterfaceName.Contains("port-channel", StringComparison.OrdinalIgnoreCase)) score -= 70;
-        else score += 20;
-        return score;
-    }
-
-    private IEnumerable<ClientLocationResult> FindMac(
-        IReadOnlyCollection<string> devices,
-        string? targetIp,
-        string targetMac,
-        LocateClientCommand command,
-        IProgress<ClientLocationProgress>? progress,
-        CancellationToken cancellationToken)
-    {
-        const int forcePasses = 2;
-        var allResults = new List<ClientLocationResult>();
-        for (var pass = 1; pass <= forcePasses; pass++)
+        foreach (var query in new[] { $"show mac address-table address {ciscoMac}",
+                     $"show mac-address-table address {ciscoMac}", "show mac address-table", "show mac-address-table" })
         {
-            var checkedCount = 0;
-            Report(progress, $"مرحله Force MAC، دور {pass} از {forcePasses}", 0, devices.Count);
-            foreach (var deviceIp in devices)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                Report(progress, $"در حال جست‌وجوی MAC روی {deviceIp} — دور {pass}", ++checkedCount, devices.Count);
-                try
-                {
-                    using var session = OpenSession(deviceIp, command);
-                    var hostname = CiscoOutputParser.ParseHostname(session.Run("show running-config | include ^hostname"), deviceIp);
-                    var ciscoMac = CiscoOutputParser.ToCiscoMac(targetMac);
-                    var outputs = new[]
-                    {
-                        TryRun(session, $"show mac address-table address {ciscoMac}"),
-                        TryRun(session, $"show mac-address-table address {ciscoMac}"),
-                        TryRun(session, $"show mac address-table | include {ciscoMac}"),
-                        TryRun(session, "show mac address-table")
-                    };
-                    var entries = outputs.SelectMany(x => CiscoOutputParser.ParseMacTable(x, targetMac)).Distinct().ToList();
-                    Report(progress, $"{entries.Count} رکورد MAC روی {deviceIp}", checkedCount, devices.Count,
-                        $"MAC_TABLE device={deviceIp}; target={ciscoMac}; parsedEntries={entries.Count}; outputLengths={string.Join(',', outputs.Select(x => x.Length))}; invalidCommands={outputs.Count(IsInvalidCommand)}");
-                    foreach (var entry in entries)
-                    {
-                        var mode = CiscoOutputParser.ParseInterfaceMode(TryRun(session, $"show interfaces {entry.InterfaceName} switchport"));
-                        var likelyAttachment = !IsDiscoveredInfrastructurePort(command.KnownLinks, deviceIp, entry.InterfaceName);
-                        var location = new ClientLocationResult(hostname, deviceIp, entry.InterfaceName, entry.Vlan,
-                            CiscoOutputParser.FormatMac(targetMac), targetIp, mode, likelyAttachment, 0, "", "");
-                        allResults.Add(likelyAttachment
-                            ? EnrichWithEndpointEvidence(session, location, progress)
-                            : WithConfidence(location, CalculateAttachmentScore(location), ["پورت زیرساختی CDP"]));
-                    }
-                }
-                catch (Exception ex)
-                {
-                    logger.LogWarning(ex, "Could not search MAC table on {DeviceIp}", deviceIp);
-                    Report(progress, $"خواندن جدول MAC از {deviceIp} ناموفق بود: {FriendlyMessage(ex)}", checkedCount, devices.Count);
-                }
-            }
-            if (allResults.Count > 0) break;
-            if (pass < forcePasses) WaitForNetworkRefresh(cancellationToken, 1200);
+            var output = TryRun(session, query);
+            if (CiscoOutputParser.IsMacTableOutput(output)) return output;
         }
-        return allResults.DistinctBy(x => $"{x.DeviceIpAddress}|{x.InterfaceName}|{x.MacAddress}").ToList();
+        return null;
     }
 
     private CiscoCommandSession OpenSession(string deviceIp, LocateClientCommand command) =>
@@ -545,22 +408,9 @@ public sealed class CiscoClientLocator(
         catch (TimeoutException) { return string.Empty; }
     }
 
-    private static void WaitForNetworkRefresh(CancellationToken cancellationToken, int milliseconds)
-    {
-        if (cancellationToken.WaitHandle.WaitOne(milliseconds))
-            cancellationToken.ThrowIfCancellationRequested();
-    }
-
-    private static bool IsDiscoveredInfrastructurePort(
-        IReadOnlyCollection<DiscoveredCiscoLink>? links,
-        string deviceIp,
-        string interfaceName) => links?.Any(link =>
-            link.SourceIpAddress.Equals(deviceIp, StringComparison.OrdinalIgnoreCase) &&
-            InterfaceKey(link.SourceInterface).Equals(InterfaceKey(interfaceName), StringComparison.OrdinalIgnoreCase)) == true;
-
     private static int CalculateAttachmentScore(ClientLocationResult location)
     {
-        var score = location.IsLikelyAttachment ? 35 : -100;
+        var score = 0;
         if (location.InterfaceMode.Contains("access", StringComparison.OrdinalIgnoreCase)) score += 100;
         if (location.InterfaceMode.Contains("trunk", StringComparison.OrdinalIgnoreCase)) score -= 20;
         var interfaceKey = InterfaceKey(location.InterfaceName);
@@ -594,7 +444,7 @@ public sealed class CiscoClientLocator(
         var tracking = TryRun(session, $"show device-tracking database mac {ciscoMac} details");
         if (OutputMatchesInterface(tracking, location.InterfaceName))
         {
-            if (tracking.Contains("REACHABLE", StringComparison.OrdinalIgnoreCase))
+            if (Regex.IsMatch(tracking, @"(?i)\bREACHABLE\b"))
             {
                 score += 220;
                 evidence.Add("Device Tracking: REACHABLE");
@@ -613,21 +463,13 @@ public sealed class CiscoClientLocator(
             evidence.Add("DHCP Snooping Binding");
         }
 
-        var cdp = TryRun(session, $"show cdp neighbors interface {location.InterfaceName} detail");
-        var lldp = TryRun(session, $"show lldp neighbors interface {location.InterfaceName} detail");
-        if (HasNetworkNeighbor(cdp) || HasNetworkNeighbor(lldp))
-        {
-            score -= 250;
-            evidence.Add("همسایه CDP/LLDP روی پورت");
-        }
-
         if (evidence.Count == 0)
             evidence.Add(location.InterfaceMode.Contains("access", StringComparison.OrdinalIgnoreCase)
                 ? "MAC روی پورت Access بدون همسایه شبکه"
                 : "فقط مشاهده در جدول MAC");
 
         Report(progress, $"جمع‌آوری شواهد {location.DeviceName} / {location.InterfaceName}", 0, 0,
-            $"ENDPOINT_EVIDENCE device={location.DeviceIpAddress}; port={location.InterfaceName}; score={score}; evidence={string.Join('|', evidence)}; authChars={authentication.Length}; trackingChars={tracking.Length}; dhcpChars={dhcp.Length}; cdpNeighbor={HasNetworkNeighbor(cdp)}; lldpNeighbor={HasNetworkNeighbor(lldp)}");
+            $"ENDPOINT_EVIDENCE device={location.DeviceIpAddress}; port={location.InterfaceName}; score={score}; evidence={string.Join('|', evidence)}; authChars={authentication.Length}; trackingChars={tracking.Length}; dhcpChars={dhcp.Length}");
         return WithConfidence(location, score, evidence);
     }
 
@@ -652,29 +494,20 @@ public sealed class CiscoClientLocator(
             .Select(match => match.Value.TrimEnd(',', ':'))
             .Any(found => InterfaceKey(found).Equals(InterfaceKey(interfaceName), StringComparison.OrdinalIgnoreCase));
 
-    private static bool HasNetworkNeighbor(string output) => !IsInvalidCommand(output) &&
-        (output.Contains("Device ID:", StringComparison.OrdinalIgnoreCase) ||
-         output.Contains("System Name:", StringComparison.OrdinalIgnoreCase));
-
-    private static bool SameLocation(ClientLocationResult left, ClientLocationResult right) =>
-        left.DeviceIpAddress.Equals(right.DeviceIpAddress, StringComparison.OrdinalIgnoreCase) &&
-        InterfaceKey(left.InterfaceName).Equals(InterfaceKey(right.InterfaceName), StringComparison.OrdinalIgnoreCase);
-
-    private static string InterfaceKey(string value) => value.Trim()
-        .Replace("TenGigabitEthernet", "Te", StringComparison.OrdinalIgnoreCase)
-        .Replace("GigabitEthernet", "Gi", StringComparison.OrdinalIgnoreCase)
-        .Replace("FastEthernet", "Fa", StringComparison.OrdinalIgnoreCase)
-        .Replace("Port-channel", "Po", StringComparison.OrdinalIgnoreCase)
-        .Replace("Ethernet", "Eth", StringComparison.OrdinalIgnoreCase)
-        .ToLowerInvariant();
+    private static string InterfaceKey(string value) => PortLocationPolicy.InterfaceKey(value);
 
     private static string ResolveHostName(string hostName)
     {
         try
         {
-            var address = Dns.GetHostAddresses(hostName)
-                .FirstOrDefault(x => x.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork);
-            return address?.ToString() ?? throw new ArgumentException($"برای نام {hostName} هیچ IPv4 پیدا نشد.");
+            var addresses = Dns.GetHostAddresses(hostName)
+                .Where(x => x.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork).Distinct().Take(2).ToList();
+            return addresses.Count switch
+            {
+                1 => addresses[0].ToString(),
+                0 => throw new ArgumentException($"برای نام {hostName} هیچ IPv4 پیدا نشد."),
+                _ => throw new ArgumentException("نام به چند IPv4 اشاره می‌کند؛ با IP جستجو کنید.")
+            };
         }
         catch (System.Net.Sockets.SocketException)
         {
@@ -706,20 +539,10 @@ public sealed class CiscoClientLocator(
         _ => "خطای غیرمنتظره هنگام اتصال به دستگاه."
     };
 
-    private static string CommandDiagnostic(string deviceIp, string command, string output, string result, string target)
-    {
-        var relevantLines = output.Replace("\r", string.Empty).Split('\n')
-            .Where(line => line.Contains(target, StringComparison.OrdinalIgnoreCase) || line.Contains('%'))
-            .Take(5).Select(line => line.Trim()).Where(line => line.Length > 0);
-        return $"COMMAND device={deviceIp}; command='{command}'; result={result}; chars={output.Length}; invalid={IsInvalidCommand(output)}; relevant=[{string.Join(" | ", relevantLines)}]";
-    }
-
     private static bool IsInvalidCommand(string output) =>
         output.Contains("Invalid input", StringComparison.OrdinalIgnoreCase) ||
         output.Contains("Unknown command", StringComparison.OrdinalIgnoreCase) ||
         output.Contains("Incomplete command", StringComparison.OrdinalIgnoreCase);
-
-    private static string ShortCommand(string command) => command.Length <= 42 ? command : command[..39] + "...";
 
     private static void Report(
         IProgress<ClientLocationProgress>? progress,

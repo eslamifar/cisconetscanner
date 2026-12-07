@@ -1,4 +1,4 @@
-using System.Net;
+﻿using System.Net;
 using System.Text.RegularExpressions;
 
 namespace CiscoTopology.Infrastructure.ClientLocation;
@@ -8,7 +8,11 @@ internal static partial class CiscoOutputParser
     public static bool TryNormalizeTarget(string target, out string? ipAddress, out string? macAddress)
     {
         target = target.Trim();
-        if (IPAddress.TryParse(target, out var ip) && ip.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork)
+        // IPAddress.TryParse also accepts legacy undotted integer/octal input. A numeric-only
+        // twelve-digit string is a valid MAC and must not be interpreted as a noncanonical IP.
+        if (IPAddress.TryParse(target, out var ip) &&
+            ip.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork &&
+            StringComparer.Ordinal.Equals(target, ip.ToString()))
         {
             ipAddress = ip.ToString();
             macAddress = null;
@@ -45,16 +49,13 @@ internal static partial class CiscoOutputParser
         return string.Join(" | ", parts);
     }
 
-    public static string? ParseArpMac(string output, string ipAddress)
-    {
-        foreach (var line in output.Replace("\r", string.Empty).Split('\n'))
-        {
-            if (!line.Contains(ipAddress, StringComparison.OrdinalIgnoreCase)) continue;
-            var match = MacRegex().Match(line);
-            if (match.Success) return NormalizeMac(match.Value);
-        }
-        return null;
-    }
+    public static string? ParseArpMac(string output, string ipAddress) =>
+        PortLocationPolicy.UniqueMac(ParseIpMacBindings(output)
+            .Where(x => x.IpAddress == ipAddress).Select(x => x.MacAddress), out _);
+
+    public static bool IsMacTableOutput(string output) =>
+        Regex.IsMatch(output, @"(?im)^\s*(?:(?:vlan\s+)?mac address\s+type\s+ports?\b|(?:dynamic\s+)?mac address table\s*$|total mac addresses for this criterion\s*:)") ||
+        ParseAllMacTable(output).Count > 0;
 
     public static IReadOnlyCollection<MacTableEntry> ParseMacTable(string output, string macAddress)
     {
